@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "Forma3D",
+  "description": "Image-to-3D studio with background removal, multi-model fallback queue, and an interactive React Three Fiber GLB viewer.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

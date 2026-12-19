@@ -1,0 +1,98 @@
+[
+  {
+    "id": "editorial-luxury",
+    "name": "Editorial Luxury",
+    "moods": ["luxury", "calm", "editorial", "fashion"],
+    "heading": "Cormorant Garamond",
+    "body": "Inter",
+    "accent": "DM Mono",
+    "headingWeight": 600,
+    "bodyWeight": 400,
+    "reason": "High-contrast serif display evokes quiet couture paired with effortless Inter legibility.",
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap"
+  },
+  {
+    "id": "swiss-studio",
+    "name": "Swiss Studio",
+    "moods": ["minimal", "architectural", "modern", "clean"],
+    "heading": "Space Grotesk",
+    "body": "DM Sans",
+    "accent": "JetBrains Mono",
+    "headingWeight": 700,
+    "bodyWeight": 400,
+    "reason": "Geometric grotesque headlines lock into crisp technical grids balanced by warm DM Sans body text.",
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap"
+  },
+  {
+    "id": "technical-precision",
+    "name": "Technical Precision",
+    "moods": ["techy", "focused", "developer", "analytical"],
+    "heading": "IBM Plex Sans",
+    "body": "IBM Plex Sans",
+    "accent": "IBM Plex Mono",
+    "headingWeight": 600,
+    "bodyWeight": 400,
+    "reason": "Unified humanist-engineering superfamily gives dashboards and docs calm, unmistakable clarity.",
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+  },
+  {
+    "id": "warm-artisan",
+    "name": "Warm Artisan",
+    "moods": ["warm", "craft", "organic", "calm"],
+    "heading": "Fraunces",
+    "body": "Work Sans",
+    "accent": "Space Mono",
+    "headingWeight": 600,
+    "bodyWeight": 400,
+    "reason": "Soft optical serif Fraunces brings tactile studio warmth without feeling dated.",
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Space+Mono:wght@400;700&family=Work+Sans:wght@400;500;600&display=swap"
+  },
+  {
+    "id": "kinetic-bold",
+    "name": "Kinetic Bold",
+    "moods": ["bold", "energetic", "streetwear", "creative"],
+    "heading": "Syne",
+    "body": "Manrope",
+    "accent": "JetBrains Mono",
+    "headingWeight": 700,
+    "bodyWeight": 400,
+    "reason": "Wide experimental Syne headlines command hero space while Manrope keeps copy neutral and smooth.",
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Manrope:wght@400;500;600&family=Syne:wght@600;700;800&display=swap"
+  },
+  {
+    "id": "modern-gallery",
+    "name": "Modern Gallery",
+    "moods": ["editorial", "clean", "calm", "storytelling"],
+    "heading": "Playfair Display",
+    "body": "Source Sans 3",
+    "accent": "IBM Plex Mono",
+    "headingWeight": 600,
+    "bodyWeight": 400,
+    "reason": "Timeless exhibition contrast between sharp bracketed serifs and open humanist body copy.",
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Playfair+Display:wght@500;600;700&family=Source+Sans+3:wght@400;500;600&display=swap"
+  },
+  {
+    "id": "product-saas",
+    "name": "Product SaaS",
+    "moods": ["modern", "clean", "trustworthy", "minimal"],
+    "heading": "Plus Jakarta Sans",
+    "body": "Inter",
+    "accent": "JetBrains Mono",
+    "headingWeight": 700,
+    "bodyWeight": 400,
+    "reason": "Friendly geometric proportions for headings grounded by rock-solid neutral Inter paragraphs.",
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+  },
+  {
+    "id": "playful-indie",
+    "name": "Playful Indie",
+    "moods": ["playful", "friendly", "creative", "youthful"],
+    "heading": "Bricolage Grotesque",
+    "body": "Nunito Sans",
+    "accent": "Space Mono",
+    "headingWeight": 700,
+    "bodyWeight": 400,
+    "reason": "Expressive quirky grotesque display adds personality while rounded Nunito Sans stays breezy.",
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Nunito+Sans:wght@400;500;600&family=Space+Mono:wght@400&display=swap"
+  }
+]
