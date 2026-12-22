@@ -78,7 +78,7 @@ export function loadServerConfig(): ServerConfig {
 
   return {
     port: parsePositiveInt(process.env.PORT, 3000),
-    primaryModelSpace: process.env.PRIMARY_MODEL_SPACE?.trim() || 'stabilityai/TripoSR',
+    primaryModelSpace: process.env.PRIMARY_MODEL_SPACE?.trim() || 'tencent/Hunyuan3D-2',
     fallbackModelSpace: process.env.FALLBACK_MODEL_SPACE?.trim() || 'TencentARC/InstantMesh',
     multiviewModelChain:
       customChain && customChain.length > 0 ? customChain : DEFAULT_MULTIVIEW_CHAIN,

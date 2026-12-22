@@ -10,9 +10,11 @@ import {
   Code2,
   Download,
   Grid3x3,
+  Image as ImageIcon,
   Pause,
   Play,
   RotateCcw,
+  X,
 } from 'lucide-react';
 import type { CandidateExports, LightingPreset, ModelStats } from '../shared/types.ts';
 import type { MaterialEdit } from '../shared/materialPrompt.ts';
@@ -54,10 +56,10 @@ const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
     rimColor: '#DBEAFE',
     rimIntensity: 0.9,
     rimPos: [-4.2, 3.8, -4.5],
-    envIntensity: 0.72,
+    envIntensity: 1.05,
     gridColor: '#D6DBE3',
     gridCenterColor: '#BAC2CE',
-    shadowOpacity: 0.34,
+    shadowOpacity: 0.36,
   },
   showroom: {
     id: 'showroom',
@@ -65,18 +67,18 @@ const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
     bg: '#D9E0E8',
     isDark: false,
     keyColor: '#FFFFFF',
-    keyIntensity: 2.4,
+    keyIntensity: 2.5,
     keyPos: [3.2, 7.5, 3.2],
     hemiSky: '#E6F0FA',
     hemiGround: '#B6C0CC',
-    hemiIntensity: 0.95,
+    hemiIntensity: 1.0,
     rimColor: '#C7D9F2',
-    rimIntensity: 1.25,
+    rimIntensity: 1.35,
     rimPos: [-5, 3.4, -3.5],
-    envIntensity: 0.95,
+    envIntensity: 1.25,
     gridColor: '#C2CBD6',
     gridCenterColor: '#9DAAB9',
-    shadowOpacity: 0.4,
+    shadowOpacity: 0.42,
   },
   clay: {
     id: 'clay',
@@ -90,12 +92,12 @@ const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
     hemiGround: '#CBBBAE',
     hemiIntensity: 0.9,
     rimColor: '#E4EEF7',
-    rimIntensity: 0.75,
+    rimIntensity: 0.85,
     rimPos: [-4, 3.5, -4],
-    envIntensity: 0.65,
+    envIntensity: 0.88,
     gridColor: '#D7CCC0',
     gridCenterColor: '#BBAE9E',
-    shadowOpacity: 0.36,
+    shadowOpacity: 0.38,
   },
   nocturne: {
     id: 'nocturne',
@@ -109,14 +111,24 @@ const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
     hemiGround: '#1D2230',
     hemiIntensity: 0.55,
     rimColor: '#7CB2FF',
-    rimIntensity: 1.8,
+    rimIntensity: 1.9,
     rimPos: [-4.5, 3.5, -4.5],
-    envIntensity: 0.68,
+    envIntensity: 0.95,
     gridColor: '#252C3B',
     gridCenterColor: '#374259',
-    shadowOpacity: 0.58,
+    shadowOpacity: 0.62,
   },
 };
+
+type CameraAngleId = 'three_quarter' | 'front' | 'side' | 'back' | 'top';
+
+const CAMERA_ANGLES: Array<{ id: CameraAngleId; label: string; pos: [number, number, number] }> = [
+  { id: 'front', label: 'Front', pos: [0, 1.05, 3.6] },
+  { id: 'three_quarter', label: '3/4', pos: [2.35, 1.85, 2.85] },
+  { id: 'side', label: 'Side', pos: [3.6, 1.05, 0] },
+  { id: 'back', label: 'Back', pos: [0, 1.1, -3.6] },
+  { id: 'top', label: 'Top', pos: [0.01, 4.1, 0.9] },
+];
 
 const DEFAULT_CAMERA_POS = new THREE.Vector3(2.35, 1.85, 2.85);
 const DEFAULT_TARGET = new THREE.Vector3(0, 0.82, 0);
@@ -159,6 +171,8 @@ interface OriginalMaterialSnapshot {
   metalness: number;
   opacity: number;
   transparent: boolean;
+  emissive: THREE.Color;
+  emissiveIntensity: number;
 }
 
 function disposeObject3D(root: THREE.Object3D) {
@@ -255,6 +269,12 @@ interface LoadedGlbProps {
   onError?: (message: string) => void;
 }
 
+interface DetectedEmissiveLight {
+  position: [number, number, number];
+  color: string;
+  intensity: number;
+}
+
 function LoadedGlbModel({
   url,
   wireframe,
@@ -264,6 +284,7 @@ function LoadedGlbModel({
   onError,
 }: LoadedGlbProps) {
   const [group, setGroup] = useState<THREE.Group | null>(null);
+  const [emissiveLights, setEmissiveLights] = useState<DetectedEmissiveLight[]>([]);
   const previousRef = useRef<THREE.Group | null>(null);
   const originalMatsRef = useRef<WeakMap<THREE.Material, OriginalMaterialSnapshot>>(new WeakMap());
 
@@ -288,12 +309,15 @@ function LoadedGlbModel({
         root.scale.setScalar(targetScale);
         root.position.set(
           -center.x * targetScale,
-          -box.min.y * targetScale + 0.04,
+          -box.min.y * targetScale + 0.015,
           -center.z * targetScale,
         );
+        root.updateMatrixWorld(true);
 
         let vertices = 0;
         let triangles = 0;
+        const lightsFound: DetectedEmissiveLight[] = [];
+
         root.traverse((child) => {
           const mesh = child as THREE.Mesh;
           if (!mesh.isMesh) return;
@@ -318,17 +342,55 @@ function LoadedGlbModel({
                 metalness: std.metalness ?? 0.08,
                 opacity: std.opacity ?? 1,
                 transparent: Boolean(std.transparent),
+                emissive: std.emissive ? std.emissive.clone() : new THREE.Color('#000000'),
+                emissiveIntensity: std.emissiveIntensity ?? 0,
               });
             }
-            if ('envMapIntensity' in std) std.envMapIntensity = 0.88;
+            if ('envMapIntensity' in std) {
+              const phys = std as THREE.MeshPhysicalMaterial;
+              const cc = phys.clearcoat ?? 0;
+              const mName = (std.name ?? '').toLowerCase();
+              const isOptic = cc >= 0.85 || /lens|glass|optic|viewfinder|window|screen|crystal/.test(mName);
+              if (isOptic && 'ior' in phys) {
+                phys.ior = 1.54;
+                phys.reflectivity = 1.0;
+                phys.clearcoatRoughness = Math.min(phys.clearcoatRoughness ?? 0.04, 0.04);
+                phys.envMapIntensity = 2.15;
+              } else if (std.metalnessMap) {
+                // Packed glTF metallicRoughness maps modulate reflectivity per texel accurately:
+                // chrome (B~0.94) gleams bright, while pebbled leather (B~0.04) stays richly matte.
+                std.envMapIntensity = 1.75;
+              } else {
+                const metal = std.metalness ?? 0;
+                std.envMapIntensity =
+                  metal >= 0.65 ? 1.92 : cc >= 0.45 || std.roughness <= 0.2 ? 1.52 : 1.15;
+              }
+            }
             if ('wireframe' in std) std.wireframe = wireframe;
             m.needsUpdate = true;
+
+            // Auto-mount a subtle warm practical light at glowing bulb / emissive elements
+            if (
+              lightsFound.length < 2 &&
+              std.emissive &&
+              (std.emissiveIntensity ?? 0) >= 0.8 &&
+              (std.emissive.r + std.emissive.g + std.emissive.b) > 0.35
+            ) {
+              const meshBox = new THREE.Box3().setFromObject(mesh);
+              const meshCenter = meshBox.getCenter(new THREE.Vector3());
+              lightsFound.push({
+                position: [meshCenter.x, meshCenter.y, meshCenter.z],
+                color: `#${std.emissive.getHexString()}`,
+                intensity: Math.min(2.2, (std.emissiveIntensity ?? 1) * 0.7),
+              });
+            }
           });
         });
 
         if (previousRef.current) disposeObject3D(previousRef.current);
         previousRef.current = root;
         setGroup(root);
+        setEmissiveLights(lightsFound);
         onLoaded?.({ vertices: Math.round(vertices), triangles: Math.round(triangles) });
       },
       undefined,
@@ -369,6 +431,8 @@ function LoadedGlbModel({
             std.metalness = orig.metalness;
             std.opacity = orig.opacity;
             std.transparent = orig.transparent;
+            if (std.emissive) std.emissive.copy(orig.emissive);
+            std.emissiveIntensity = orig.emissiveIntensity;
           }
         }
         if ('wireframe' in std) std.wireframe = wireframe;
@@ -387,7 +451,21 @@ function LoadedGlbModel({
   }, []);
 
   if (!group) return null;
-  return <primitive object={group} />;
+  return (
+    <group>
+      <primitive object={group} />
+      {emissiveLights.map((lt, idx) => (
+        <pointLight
+          key={idx}
+          position={lt.position}
+          color={lt.color}
+          intensity={lt.intensity}
+          distance={3.2}
+          decay={2}
+        />
+      ))}
+    </group>
+  );
 }
 
 function StudioEmptyPedestal({
@@ -466,41 +544,55 @@ function SnapshotBridge({ captureRef }: SnapshotBridgeProps) {
 interface CameraRigProps {
   autoRotate: boolean;
   resetSignal: number;
+  targetPose: { pos: [number, number, number]; nonce: number };
   isSoftwareGl: boolean;
 }
 
-function CameraRig({ autoRotate, resetSignal, isSoftwareGl }: CameraRigProps) {
+function CameraRig({ autoRotate, resetSignal, targetPose, isSoftwareGl }: CameraRigProps) {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const { camera } = useThree();
-  const resettingRef = useRef(false);
+  const desiredPosRef = useRef<THREE.Vector3 | null>(null);
   const prevSignalRef = useRef(resetSignal);
+  const prevNonceRef = useRef(targetPose.nonce);
 
   useEffect(() => {
     if (resetSignal !== prevSignalRef.current) {
       prevSignalRef.current = resetSignal;
-      resettingRef.current = true;
+      desiredPosRef.current = DEFAULT_CAMERA_POS.clone();
     }
   }, [resetSignal]);
 
+  useEffect(() => {
+    if (targetPose.nonce !== prevNonceRef.current) {
+      prevNonceRef.current = targetPose.nonce;
+      desiredPosRef.current = new THREE.Vector3(...targetPose.pos);
+    }
+  }, [targetPose]);
+
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
-    if (!resettingRef.current || !controlsRef.current) return;
-    camera.position.x = THREE.MathUtils.damp(camera.position.x, DEFAULT_CAMERA_POS.x, 7, dt);
-    camera.position.y = THREE.MathUtils.damp(camera.position.y, DEFAULT_CAMERA_POS.y, 7, dt);
-    camera.position.z = THREE.MathUtils.damp(camera.position.z, DEFAULT_CAMERA_POS.z, 7, dt);
+    const goal = desiredPosRef.current;
+    if (!goal || !controlsRef.current) return;
+    if (isSoftwareGl) {
+      camera.position.copy(goal);
+      controlsRef.current.target.copy(DEFAULT_TARGET);
+      controlsRef.current.update();
+      desiredPosRef.current = null;
+      return;
+    }
+    camera.position.x = THREE.MathUtils.damp(camera.position.x, goal.x, 7.5, dt);
+    camera.position.y = THREE.MathUtils.damp(camera.position.y, goal.y, 7.5, dt);
+    camera.position.z = THREE.MathUtils.damp(camera.position.z, goal.z, 7.5, dt);
     const t = controlsRef.current.target;
-    t.x = THREE.MathUtils.damp(t.x, DEFAULT_TARGET.x, 7, dt);
-    t.y = THREE.MathUtils.damp(t.y, DEFAULT_TARGET.y, 7, dt);
-    t.z = THREE.MathUtils.damp(t.z, DEFAULT_TARGET.z, 7, dt);
+    t.x = THREE.MathUtils.damp(t.x, DEFAULT_TARGET.x, 7.5, dt);
+    t.y = THREE.MathUtils.damp(t.y, DEFAULT_TARGET.y, 7.5, dt);
+    t.z = THREE.MathUtils.damp(t.z, DEFAULT_TARGET.z, 7.5, dt);
     controlsRef.current.update();
-    if (
-      camera.position.distanceTo(DEFAULT_CAMERA_POS) < 0.015 &&
-      t.distanceTo(DEFAULT_TARGET) < 0.015
-    ) {
-      camera.position.copy(DEFAULT_CAMERA_POS);
+    if (camera.position.distanceTo(goal) < 0.015 && t.distanceTo(DEFAULT_TARGET) < 0.015) {
+      camera.position.copy(goal);
       t.copy(DEFAULT_TARGET);
       controlsRef.current.update();
-      resettingRef.current = false;
+      desiredPosRef.current = null;
     }
   });
 
@@ -516,7 +608,7 @@ function CameraRig({ autoRotate, resetSignal, isSoftwareGl }: CameraRigProps) {
       maxDistance={7.5}
       maxPolarAngle={Math.PI * 0.495}
       onStart={() => {
-        resettingRef.current = false;
+        desiredPosRef.current = null;
       }}
     />
   );
@@ -549,6 +641,7 @@ interface ModelViewer3DProps {
   stageLabel: string;
   materialEdit?: MaterialEdit | null;
   animation: AnimationSettings;
+  sourcePreviewUrl?: string | null;
   onOpenEmbed?: () => void;
   captureSnapshotRef?: React.MutableRefObject<(() => string | null) | null>;
 }
@@ -566,14 +659,21 @@ export function ModelViewer3D({
   stageLabel,
   materialEdit = null,
   animation,
+  sourcePreviewUrl = null,
   onOpenEmbed,
   captureSnapshotRef,
 }: ModelViewer3DProps) {
   const [preset, setPreset] = useState<LightingPreset>('studio');
   const [autoRotate, setAutoRotate] = useState(true);
   const [wireframe, setWireframe] = useState(false);
+  const [comparePhoto, setComparePhoto] = useState(false);
   const [dockOpen, setDockOpen] = useState(true);
   const [resetSignal, setResetSignal] = useState(0);
+  const [cameraAngle, setCameraAngle] = useState<CameraAngleId>('three_quarter');
+  const [cameraPose, setCameraPose] = useState<{ pos: [number, number, number]; nonce: number }>({
+    pos: [DEFAULT_CAMERA_POS.x, DEFAULT_CAMERA_POS.y, DEFAULT_CAMERA_POS.z],
+    nonce: 0,
+  });
   const [contextLost, setContextLost] = useState(false);
   const [meshError, setMeshError] = useState<string | null>(null);
   const [runtimeStats, setRuntimeStats] = useState<{ vertices: number; triangles: number } | null>(
@@ -744,7 +844,7 @@ export function ModelViewer3D({
                 preserveDrawingBuffer: true,
                 powerPreference: 'high-performance',
                 toneMapping: THREE.ACESFilmicToneMapping,
-                toneMappingExposure: 1.06,
+                toneMappingExposure: activePreset.isDark ? 1.06 : 1.14,
               }}
               onCreated={({ gl }) => {
                 const canvas = gl.domElement;
@@ -761,9 +861,31 @@ export function ModelViewer3D({
               <fog attach="fog" args={[activePreset.bg, 7, 18]} />
 
               <Environment resolution={256} frames={1} environmentIntensity={activePreset.envIntensity}>
-                <Lightformer form="rect" intensity={2.2} color="#FFFFFF" position={[0, 6, 3]} rotation={[Math.PI / 3, 0, 0]} scale={[8, 4, 1]} />
-                <Lightformer form="rect" intensity={1.5} color="#FFF4E4" position={[6, 3, 2]} rotation={[0, -Math.PI / 2, 0]} scale={[5, 5, 1]} />
-                <Lightformer form="rect" intensity={1.2} color="#D7E6FF" position={[-6, 3, -3]} rotation={[0, Math.PI / 2, 0]} scale={[6, 4, 1]} />
+                {/* Enclosed 360-degree studio cyclorama dome eliminates black voids that turn chrome/silver charcoal */}
+                <mesh scale={24}>
+                  <sphereGeometry args={[1, 24, 16]} />
+                  <meshBasicMaterial
+                    color={activePreset.isDark ? '#2B3548' : '#E6EBF1'}
+                    side={THREE.BackSide}
+                  />
+                </mesh>
+                {/* Bright studio ceiling canopy for satin top-plate & lens dome highlights */}
+                <Lightformer form="rect" intensity={3.2} color="#FFFFFF" position={[0, 8, 1.5]} rotation={[Math.PI / 2, 0, 0]} scale={[18, 12, 1]} />
+                {/* Large front-left softbox wrapping brushed silver & curved glass optics */}
+                <Lightformer form="rect" intensity={2.4} color="#FFFFFF" position={[-5.5, 3.6, 6.5]} rotation={[0.18, 0.72, 0]} scale={[10, 7, 1]} />
+                {/* Warm key studio panel */}
+                <Lightformer form="rect" intensity={2.5} color="#FFF6E8" position={[6.5, 3.2, 3.5]} rotation={[0, -Math.PI / 2.2, 0]} scale={[8, 6.5, 1]} />
+                {/* Cool rim strip for crisp silhouette separation */}
+                <Lightformer form="rect" intensity={2.2} color="#DCEBFF" position={[-6.5, 3.2, -3.5]} rotation={[0, Math.PI / 2.2, 0]} scale={[8.5, 5.5, 1]} />
+                {/* Secondary soft back bounce wall */}
+                <Lightformer form="rect" intensity={1.7} color="#F2F6FB" position={[0, 3.8, -8]} rotation={[0, 0, 0]} scale={[14, 7, 1]} />
+                {/* Subtle studio floor negative-fill band for crisp chrome horizon contrast */}
+                <Lightformer form="ring" intensity={0.95} color={activePreset.isDark ? '#3B485E' : '#CFD7E2'} position={[0, -3.5, 0]} rotation={[-Math.PI / 2, 0, 0]} scale={16} />
+                {/* Crisp overhead specular highlight strip for showroom lens & bevel sparkle */}
+                <Lightformer form="rect" intensity={4.5} color="#FFFFFF" position={[2.2, 5.5, 5.2]} rotation={[0.55, -0.35, 0]} scale={[3.4, 0.85, 1]} />
+                {/* Thin vertical side specular ribbon produces authentic studio reflections on brushed barrels & fluted dials */}
+                <Lightformer form="rect" intensity={3.8} color="#F8FBFF" position={[5.8, 1.8, 4.8]} rotation={[0, -0.95, 0]} scale={[0.75, 6.2, 1]} />
+                <Lightformer form="rect" intensity={3.0} color="#E6F0FF" position={[-6.0, 2.0, 4.2]} rotation={[0, 0.98, 0]} scale={[0.8, 5.8, 1]} />
               </Environment>
 
               <hemisphereLight args={[activePreset.hemiSky, activePreset.hemiGround, activePreset.hemiIntensity]} />
@@ -781,6 +903,12 @@ export function ModelViewer3D({
                 shadow-camera-far={18}
                 shadow-bias={-0.0005}
                 shadow-normalBias={0.02}
+              />
+              {/* Soft front fill reveals pebbled leatherette, dial knurling, and optical lens color */}
+              <directionalLight
+                position={[-2.2, 2.2, 5.0]}
+                intensity={activePreset.isDark ? 0.5 : 0.85}
+                color="#F4F7FC"
               />
               <directionalLight
                 position={activePreset.rimPos}
@@ -826,10 +954,65 @@ export function ModelViewer3D({
               <CameraRig
                 autoRotate={autoRotate && animation.preset === 'none'}
                 resetSignal={resetSignal}
+                targetPose={cameraPose}
                 isSoftwareGl={isSoftwareGl}
               />
             </Canvas>
           </ViewerErrorBoundary>
+        )}
+
+        {modelUrl && !isProcessing && !meshError && (
+          <div
+            className={`pointer-events-none absolute left-4 top-3.5 hidden sm:block text-[11px] font-medium ${
+              activePreset.isDark ? 'text-[#CBD5E1]/80' : 'text-[#667085]'
+            }`}
+          >
+            Drag to rotate · Scroll to zoom
+          </div>
+        )}
+
+        {modelUrl && sourcePreviewUrl && !isProcessing && (
+          <div className="absolute right-3.5 top-3.5 z-10 flex flex-col items-end gap-2">
+            <button
+              type="button"
+              onClick={() => setComparePhoto((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shadow-xs ${
+                comparePhoto
+                  ? activePreset.isDark
+                    ? 'border-[#3B82F6] bg-[#1E293B] text-white'
+                    : 'border-[#111318] bg-[#111318] text-white'
+                  : `${dockBg} hover:opacity-95`
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5" />
+              {comparePhoto ? 'Hide Photo' : 'Compare Photo'}
+            </button>
+
+            {comparePhoto && (
+              <div
+                className={`overflow-hidden rounded-lg border p-1.5 shadow-sm ${dockBg}`}
+              >
+                <div className="mb-1 flex items-center justify-between gap-3 px-0.5">
+                  <span className={`text-[10px] font-medium uppercase tracking-wide ${subtleText}`}>
+                    Original Photo
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Close original photo preview"
+                    onClick={() => setComparePhoto(false)}
+                    className={`${subtleText} hover:opacity-80`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+                <img
+                  src={sourcePreviewUrl}
+                  alt="Original reference photo"
+                  className="h-32 w-32 rounded object-contain bg-[#F8F9FB] sm:h-40 sm:w-40"
+                />
+              </div>
+            )}
+          </div>
         )}
 
         {isProcessing && (
@@ -922,6 +1105,45 @@ export function ModelViewer3D({
                 <RotateCcw className="h-3.5 w-3.5" />
                 Reset
               </button>
+
+              <span
+                aria-hidden="true"
+                className={`mx-1 hidden h-4 w-px sm:inline-block ${
+                  activePreset.isDark ? 'bg-white/15' : 'bg-[#E4E7EC]'
+                }`}
+              />
+
+              <div
+                role="group"
+                aria-label="Camera angle"
+                className={`flex items-center gap-0.5 rounded-lg p-0.5 ${
+                  activePreset.isDark ? 'bg-white/8' : 'bg-[#F2F4F7]'
+                }`}
+              >
+                {CAMERA_ANGLES.map((ang) => {
+                  const active = cameraAngle === ang.id;
+                  return (
+                    <button
+                      key={ang.id}
+                      type="button"
+                      onClick={() => {
+                        setAutoRotate(false);
+                        setCameraAngle(ang.id);
+                        setCameraPose((prev) => ({ pos: ang.pos, nonce: prev.nonce + 1 }));
+                      }}
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? activePreset.isDark
+                            ? 'bg-[#2B3445] text-white'
+                            : 'bg-[#FFFFFF] text-[#111318] shadow-xs'
+                          : subtleText
+                      }`}
+                    >
+                      {ang.label}
+                    </button>
+                  );
+                })}
+              </div>
 
               <span
                 aria-hidden="true"

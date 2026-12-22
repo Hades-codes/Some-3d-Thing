@@ -13,7 +13,7 @@ export type PipelineStage =
   | 'done'
   | 'failed';
 
-export type ModelChoice = 'local_relief' | 'triposr' | 'instantmesh';
+export type ModelChoice = 'parametric_ai' | 'local_relief' | 'hunyuan3d' | 'triposr' | 'instantmesh';
 
 export type PromptMode = 'faithful' | 'creative';
 

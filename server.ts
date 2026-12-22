@@ -29,8 +29,8 @@ const USER_ID_SCHEMA = z
   .default('local_studio_user');
 
 const MODEL_CHOICE_SCHEMA = z
-  .enum(['local_relief', 'triposr', 'instantmesh'])
-  .default('local_relief');
+  .enum(['parametric_ai', 'local_relief', 'hunyuan3d', 'triposr', 'instantmesh'])
+  .default('parametric_ai');
 
 const SIMULATE_FAILURE_SCHEMA = z
   .enum(['none', 'invalid_file', 'huge_file', 'model_timeout', 'quota_exceeded', 'fallback_switch'])
@@ -157,7 +157,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       const modelParsed = MODEL_CHOICE_SCHEMA.safeParse(req.body?.model);
       const requestedModel: ModelChoice = modelParsed.success
         ? modelParsed.data
-        : 'local_relief';
+        : 'parametric_ai';
 
       const validation = validateImageBuffer(
         file.originalname,

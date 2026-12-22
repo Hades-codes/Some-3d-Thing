@@ -11,6 +11,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import type {
@@ -50,6 +51,7 @@ interface UploadPanelProps {
   promptMode: PromptMode;
   textPrompt: string;
   simulateFailure: SimulateFailureMode;
+  termsAccepted: boolean;
   activeJob: JobRecord | null;
   isSubmitting: boolean;
   isStartingMultiview: boolean;
@@ -66,15 +68,28 @@ interface UploadPanelProps {
   onPromptModeChange: (val: PromptMode) => void;
   onTextPromptChange: (val: string) => void;
   onSimulateFailureChange: (mode: SimulateFailureMode) => void;
+  onTermsAcceptedChange: (accepted: boolean) => void;
   onGenerate: () => void;
   onStartMultiview: () => void;
   onClearFile: () => void;
 }
 
-const MODEL_OPTIONS: Array<{ id: ModelChoice; label: string }> = [
-  { id: 'local_relief', label: 'Local Mesh' },
-  { id: 'triposr', label: 'TripoSR' },
-  { id: 'instantmesh', label: 'InstantMesh' },
+const STYLE_OPTIONS: Array<{ id: ModelChoice; label: string; hint: string }> = [
+  {
+    id: 'parametric_ai',
+    label: 'AI 3D Pro',
+    hint: 'True 3D model with protruding lenses, hollow domes, raised dials, PBR textures & shiny reflections.',
+  },
+  {
+    id: 'instantmesh',
+    label: 'Neural 3D',
+    hint: 'Full 360° cloud AI mesh (InstantMesh / Hunyuan3D-2). Needs a free HF_TOKEN when public quota is full.',
+  },
+  {
+    id: 'local_relief',
+    label: 'Photo Relief',
+    hint: 'Fast 2.5D embossed photo preview with sharp front detail and a smooth solid back.',
+  },
 ];
 
 const OBJECT_PRESETS: Array<{ id: ObjectTypePreset; label: string }> = [
@@ -109,10 +124,10 @@ const FAILURE_CHECKS: Array<{ id: SimulateFailureMode; label: string }> = [
 
 const PIPELINE_STEPS: Array<{ key: string; label: string }> = [
   { key: 'queued', label: 'Queued' },
-  { key: 'validating', label: 'Validate' },
-  { key: 'removing_background', label: 'Remove background' },
-  { key: 'generating_model', label: 'Generate mesh' },
-  { key: 'storing_result', label: 'Store GLB' },
+  { key: 'validating', label: 'Check photo' },
+  { key: 'removing_background', label: 'Cut out subject' },
+  { key: 'generating_model', label: 'Build 3D model' },
+  { key: 'storing_result', label: 'Save GLB' },
   { key: 'done', label: 'Ready' },
 ];
 
@@ -137,6 +152,7 @@ export function UploadPanel({
   promptMode,
   textPrompt,
   simulateFailure,
+  termsAccepted,
   activeJob,
   isSubmitting,
   isStartingMultiview,
@@ -153,6 +169,7 @@ export function UploadPanel({
   onPromptModeChange,
   onTextPromptChange,
   onSimulateFailureChange,
+  onTermsAcceptedChange,
   onGenerate,
   onStartMultiview,
   onClearFile,
@@ -160,12 +177,23 @@ export function UploadPanel({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const extraInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [checksOpen, setChecksOpen] = useState(false);
 
   const isBusy =
     isSubmitting || activeJob?.status === 'queued' || activeJob?.status === 'processing';
   const maxMb = config ? (config.maxUploadBytes / (1024 * 1024)).toFixed(0) : '10';
   const totalViews = (selectedFile ? 1 : 0) + extraViews.length;
+
+  const activeStyleOption =
+    STYLE_OPTIONS.find((s) => s.id === modelChoice) ??
+    (modelChoice === 'hunyuan3d'
+      ? {
+          id: 'hunyuan3d' as ModelChoice,
+          label: 'Hunyuan3D-2',
+          hint: 'Uses Tencent Hunyuan3D-2 neural GPU with automatic InstantMesh failover.',
+        }
+      : STYLE_OPTIONS[0]);
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -179,8 +207,11 @@ export function UploadPanel({
       });
     } else {
       const remaining = Math.max(0, 3 - extraViews.length);
-      files.slice(0, remaining).forEach((f, idx) => {
-        onAddExtraView(f, VIEW_SLOTS[(extraViews.length + idx) % VIEW_SLOTS.length].id);
+      const usedSlots = new Set<ViewSlot>(extraViews.map((e) => e.slot));
+      files.slice(0, remaining).forEach((f) => {
+        const nextSlot = VIEW_SLOTS.find((s) => !usedSlots.has(s.id))?.id ?? 'right';
+        usedSlots.add(nextSlot);
+        onAddExtraView(f, nextSlot);
       });
     }
   };
@@ -194,7 +225,8 @@ export function UploadPanel({
   const handleExtraInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (file && extraViews.length < 3) {
-      const nextSlot = VIEW_SLOTS[extraViews.length % VIEW_SLOTS.length].id;
+      const nextSlot =
+        VIEW_SLOTS.find((s) => !extraViews.some((e) => e.slot === s.id))?.id ?? 'right';
       onAddExtraView(file, nextSlot);
     }
     event.target.value = '';
@@ -203,18 +235,18 @@ export function UploadPanel({
   const errorBanner = submitError
     ? { title: submitError.code.replace(/_/g, ' '), message: submitError.message }
     : validationError
-      ? { title: 'File check failed', message: validationError }
+      ? { title: 'Check your photo', message: validationError }
       : activeJob?.status === 'failed'
         ? {
             title:
               activeJob.errorCode === 'QUOTA_EXCEEDED'
-                ? 'Space quota exceeded'
+                ? 'Cloud limit reached'
                 : activeJob.errorCode === 'MODEL_TIMEOUT'
-                  ? 'Model timed out'
+                  ? 'Generation timed out'
                   : 'Generation failed',
             message:
               activeJob.errorMessage ||
-              'Something went wrong while processing your image. Please try again.',
+              'Something went wrong while building your 3D model. Please try again.',
           }
         : null;
 
@@ -228,15 +260,28 @@ export function UploadPanel({
     <div className="flex flex-col gap-5 rounded-xl border border-[#E4E7EC] bg-[#FFFFFF] p-6">
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight text-[#111318]">
-          Image to 3D Mesh
+          Photo to 3D Model
         </h1>
         <p className="mt-1 text-sm leading-relaxed text-[#667085]">
-          Supply 1–4 real photos. Missing angles are completed automatically with a quality gate, then ranked across 4 candidates.
+          Drop a clear photo and turn it into an interactive, downloadable 3D model in seconds.
         </p>
       </div>
 
-      {/* Drag & Drop Primary Upload Zone */}
-      <div>
+      {/* Step 1: Add Photo */}
+      <section className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-[#111318]">1. Add your photo</span>
+          {selectedFile && (
+            <button
+              type="button"
+              onClick={onClearFile}
+              className="text-xs font-medium text-[#667085] hover:text-[#111318] whitespace-nowrap"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+
         <input
           ref={inputRef}
           type="file"
@@ -270,7 +315,7 @@ export function UploadPanel({
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
-          className={`flex min-h-[162px] cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed p-4 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+          className={`flex min-h-[156px] cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed p-4 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
             dragging
               ? 'border-[#2563EB] bg-[#EFF6FF]'
               : validationError
@@ -279,35 +324,27 @@ export function UploadPanel({
           }`}
         >
           {previewUrl && selectedFile ? (
-            <div className="flex w-full flex-col items-center gap-2.5">
-              <div className="relative h-24 w-24 overflow-hidden rounded-lg border border-[#E4E7EC] bg-white">
+            <div className="flex w-full items-center gap-3.5 text-left">
+              <div className="h-20 w-20 shrink-0 overflow-hidden rounded-lg border border-[#E4E7EC] bg-white">
                 <img
                   src={previewUrl}
                   alt={selectedFile.name}
                   className="h-full w-full object-contain"
                 />
               </div>
-              <div className="min-w-0 max-w-full">
+              <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium text-[#111318]">
                   {selectedFile.name}
                 </p>
                 <p className="mt-0.5 font-mono text-[11px] text-[#667085] tabular-nums">
-                  Front view ·{' '}
                   {inspection
                     ? `${inspection.width}×${inspection.height}px · ${formatBytes(selectedFile.size)}`
                     : formatBytes(selectedFile.size)}
                 </p>
+                <p className="mt-2 text-xs font-medium text-[#2563EB]">
+                  Click to replace photo
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClearFile();
-                }}
-                className="text-xs font-medium text-[#475467] underline underline-offset-4 hover:text-[#111318]"
-              >
-                Replace photo
-              </button>
             </div>
           ) : (
             <>
@@ -315,27 +352,27 @@ export function UploadPanel({
                 <ImageUp className="h-5 w-5" />
               </div>
               <p className="mt-3 text-sm font-medium text-[#111318]">
-                Drop 1–4 photos here, or browse
+                Click to upload or drag a photo here
               </p>
               <p className="mt-1 text-xs text-[#667085]">
-                PNG, JPEG, or WebP up to {maxMb} MB each
+                PNG, JPG, or WebP · up to {maxMb} MB
               </p>
             </>
           )}
         </div>
 
-        {/* Optional Extra Real Views (2–4) */}
+        {/* Extra side/back angles appear cleanly once a primary photo is chosen */}
         {selectedFile && (
-          <div className="mt-2.5 flex flex-col gap-2">
+          <div className="flex flex-col gap-2">
             {extraViews.map((item) => (
               <div
                 key={item.id}
-                className="flex items-center gap-2.5 rounded-lg border border-[#E4E7EC] bg-[#F8F9FB] px-2.5 py-2"
+                className="flex items-center gap-2.5 rounded-lg border border-[#E4E7EC] bg-[#F8F9FB] px-2.5 py-1.5"
               >
                 <img
                   src={item.previewUrl}
                   alt={item.file.name}
-                  className="h-9 w-9 rounded object-cover border border-[#DCE1E8] bg-white"
+                  className="h-8 w-8 rounded border border-[#DCE1E8] bg-white object-cover"
                 />
                 <span className="min-w-0 flex-1 truncate text-xs text-[#344054]">
                   {item.file.name}
@@ -367,44 +404,42 @@ export function UploadPanel({
               <button
                 type="button"
                 onClick={() => extraInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#CFD5DF] py-2 text-xs font-medium text-[#475467] hover:border-[#98A2B3] hover:text-[#111318]"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#CFD5DF] py-1.5 text-xs font-medium text-[#475467] hover:border-[#98A2B3] hover:text-[#111318]"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Add side / back photo ({totalViews}/4 views)
+                Add side or back photo ({totalViews}/4)
               </button>
             )}
           </div>
         )}
-      </div>
 
-      {/* Studio Sample Photos */}
-      <div>
-        <span className="mb-2 block text-xs font-medium text-[#475467]">
-          Studio samples
-        </span>
-        <div className="grid grid-cols-3 gap-2">
-          {SAMPLE_ASSETS.map((sample) => (
-            <button
-              key={sample.id}
-              type="button"
-              onClick={() => onSelectSample(sample)}
-              className="group overflow-hidden rounded-lg border border-[#E4E7EC] bg-[#F8F9FB] text-left transition-colors hover:border-[#98A2B3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
-            >
-              <div className="aspect-square w-full overflow-hidden bg-[#E8EAED]">
-                <img
-                  src={sample.url}
-                  alt={sample.label}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                />
-              </div>
-              <p className="truncate px-2 py-1 text-[11px] font-medium text-[#344054]">
-                {sample.label}
-              </p>
-            </button>
-          ))}
+        {/* Try with sample photos */}
+        <div className="pt-1">
+          <span className="mb-1.5 block text-xs text-[#667085]">Or try a sample</span>
+          <div className="grid grid-cols-3 gap-2">
+            {SAMPLE_ASSETS.map((sample) => (
+              <button
+                key={sample.id}
+                type="button"
+                onClick={() => onSelectSample(sample)}
+                className="group overflow-hidden rounded-lg border border-[#E4E7EC] bg-[#F8F9FB] text-left transition-colors hover:border-[#98A2B3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              >
+                <div className="aspect-square w-full overflow-hidden bg-[#E8EAED]">
+                  <img
+                    src={sample.url}
+                    alt={sample.label}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                  />
+                </div>
+                <p className="truncate px-2 py-1 text-[11px] font-medium text-[#344054]">
+                  {sample.label}
+                </p>
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      </section>
 
       {/* Quality Warnings */}
       {warnings.length > 0 && !validationError && (
@@ -421,210 +456,98 @@ export function UploadPanel({
         </div>
       )}
 
-      {/* Object Type & Quality Preset */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label
-            htmlFor="object-type-select"
-            className="mb-1.5 block text-xs font-medium text-[#475467]"
-          >
-            Object type
-          </label>
-          <select
-            id="object-type-select"
-            value={objectType}
-            onChange={(e) => onObjectTypeChange(e.target.value as ObjectTypePreset)}
-            className="w-full rounded-lg border border-[#DCE1E8] bg-[#F8F9FB] px-2.5 py-2 text-xs font-medium text-[#111318] focus:border-[#2563EB] focus:outline-none"
-          >
-            {OBJECT_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <span className="mb-1.5 block text-xs font-medium text-[#475467]">
-            Mesh quality
-          </span>
-          <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-[#F2F4F7] p-0.5">
-            {QUALITY_PRESETS.map((q) => (
+      {/* Step 2: Choose 3D Style */}
+      <section className="flex flex-col gap-2">
+        <span className="text-xs font-semibold text-[#111318]">2. Choose 3D style</span>
+        <div
+          role="radiogroup"
+          aria-label="3D reconstruction style"
+          className="grid grid-cols-3 gap-1 rounded-lg bg-[#F2F4F7] p-1"
+        >
+          {STYLE_OPTIONS.map((opt) => {
+            const active =
+              modelChoice === opt.id || (opt.id === 'instantmesh' && modelChoice === 'hunyuan3d');
+            return (
               <button
-                key={q.id}
+                key={opt.id}
                 type="button"
-                onClick={() => onQualityPresetChange(q.id)}
-                className={`rounded-md py-1.5 text-[11px] font-medium transition-colors ${
-                  qualityPreset === q.id
-                    ? 'bg-white text-[#111318] shadow-xs'
+                role="radio"
+                aria-checked={active}
+                onClick={() => onModelChoiceChange(opt.id)}
+                className={`rounded-md px-2 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#FFFFFF] text-[#111318] shadow-xs'
                     : 'text-[#667085] hover:text-[#111318]'
                 }`}
               >
-                {q.label}
+                {opt.label}
               </button>
-            ))}
-          </div>
+            );
+          })}
         </div>
-      </div>
+        <p className="text-xs leading-relaxed text-[#667085]">{activeStyleOption.hint}</p>
+      </section>
 
-      {/* Optional Text Prompt + Faithful / Creative Mode */}
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
-          <label
-            htmlFor="text-prompt-input"
-            className="text-xs font-medium text-[#475467]"
-          >
-            Prompt alongside image (optional)
-          </label>
-          <div
-            role="radiogroup"
-            aria-label="Prompt fidelity mode"
-            className="grid grid-cols-2 gap-0.5 rounded-lg bg-[#F2F4F7] p-0.5"
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={promptMode === 'faithful'}
-              onClick={() => onPromptModeChange('faithful')}
-              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                promptMode === 'faithful'
-                  ? 'bg-white text-[#111318] shadow-xs'
-                  : 'text-[#667085] hover:text-[#111318]'
-              }`}
-            >
-              Faithful
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={promptMode === 'creative'}
-              onClick={() => onPromptModeChange('creative')}
-              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                promptMode === 'creative'
-                  ? 'bg-white text-[#111318] shadow-xs'
-                  : 'text-[#667085] hover:text-[#111318]'
-              }`}
-            >
-              Creative
-            </button>
-          </div>
-        </div>
-        <input
-          id="text-prompt-input"
-          type="text"
-          value={textPrompt}
-          onChange={(e) => onTextPromptChange(e.target.value)}
-          placeholder={
-            promptMode === 'faithful'
-              ? 'Faithful mode ignores creative changes to match the photo'
-              : 'e.g. sculpted brass trim, weathered oak patina'
-          }
-          className="w-full rounded-lg border border-[#DCE1E8] bg-[#F8F9FB] px-3 py-2 text-xs text-[#111318] placeholder:text-[#98A2B3] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-        />
-        <p className="text-[11px] text-[#667085]">
-          {promptMode === 'faithful'
-            ? 'Faithful mode matches your uploaded photo strictly and ignores creative prompt changes.'
-            : 'Creative mode blends your text prompt into missing-view estimation.'}
-        </p>
-      </div>
-
-      {/* Optional Back/Sides Hint */}
-      <div>
-        <label
-          htmlFor="back-hint-input"
-          className="mb-1.5 block text-xs font-medium text-[#475467]"
-        >
-          Describe the back / sides (optional)
-        </label>
-        <input
-          id="back-hint-input"
-          type="text"
-          value={backHint}
-          onChange={(e) => onBackHintChange(e.target.value)}
-          placeholder="e.g. matte brushed brass back, smooth ceramic rim"
-          className="w-full rounded-lg border border-[#DCE1E8] bg-[#F8F9FB] px-3 py-2 text-xs text-[#111318] placeholder:text-[#98A2B3] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-        />
-      </div>
-
-      {/* Reconstruction Engine Selector */}
-      <div>
-        <span className="mb-1.5 block text-xs font-medium text-[#475467]">
-          Reconstruction engine
-        </span>
-        <div
-          role="radiogroup"
-          aria-label="Reconstruction engine"
-          className="grid grid-cols-3 gap-1 rounded-lg bg-[#F2F4F7] p-1"
-        >
-          {MODEL_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              role="radio"
-              aria-checked={modelChoice === opt.id}
-              onClick={() => onModelChoiceChange(opt.id)}
-              className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                modelChoice === opt.id
-                  ? 'bg-[#FFFFFF] text-[#111318] shadow-xs'
-                  : 'text-[#667085] hover:text-[#111318]'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Primary Actions */}
-      <div className="flex flex-col gap-2">
+      {/* Step 3: Primary Generate Action */}
+      <section className="flex flex-col gap-2.5">
         <button
           type="button"
           disabled={!canSubmit}
-          onClick={onStartMultiview}
-          className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap ${
+          onClick={onGenerate}
+          className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-semibold transition-colors whitespace-nowrap ${
             canSubmit
               ? 'bg-[#111318] text-white hover:bg-[#232732]'
               : 'bg-[#E4E7EC] text-[#98A2B3] cursor-not-allowed'
           }`}
         >
-          {isStartingMultiview ? (
+          {isSubmitting ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Completing views...
+              Starting build...
+            </>
+          ) : isBusy ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Building your 3D model...
             </>
           ) : (
-            <>
-              <Layers className="h-4 w-4" />
-              Complete Views &amp; Review
-            </>
+            'Generate 3D Model'
           )}
         </button>
 
         <button
           type="button"
           disabled={!canSubmit}
-          onClick={onGenerate}
-          className={`flex w-full items-center justify-center gap-2 rounded-lg border px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+          onClick={onStartMultiview}
+          className={`flex w-full items-center justify-center gap-1.5 rounded-lg border px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
             canSubmit
-              ? 'border-[#CFD5DF] bg-[#FFFFFF] text-[#344054] hover:bg-[#F8F9FB] hover:text-[#111318]'
+              ? 'border-[#DCE1E8] bg-[#FFFFFF] text-[#475467] hover:bg-[#F8F9FB] hover:text-[#111318]'
               : 'border-[#E4E7EC] bg-[#F8F9FB] text-[#98A2B3] cursor-not-allowed'
           }`}
         >
-          {isSubmitting ? (
+          {isStartingMultiview ? (
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Submitting...
-            </>
-          ) : isBusy ? (
-            <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Queue single-image job
+              Preparing multi-view review...
             </>
           ) : (
-            'Quick single-image build'
+            <>
+              <Layers className="h-3.5 w-3.5" />
+              Generate 4 views &amp; compare
+            </>
           )}
         </button>
-      </div>
+
+        <label className="mt-0.5 flex cursor-pointer items-center gap-2 text-[11px] text-[#667085]">
+          <input
+            type="checkbox"
+            checked={termsAccepted}
+            onChange={(e) => onTermsAcceptedChange(e.target.checked)}
+            className="rounded border-[#CFD5DF]"
+          />
+          <span>I own or have permission to transform this photo.</span>
+        </label>
+      </section>
 
       {/* Active Job Progress */}
       {activeJob && (
@@ -632,16 +555,16 @@ export function UploadPanel({
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[#111318]">
               {activeJob.status === 'done'
-                ? 'Single-image job complete'
+                ? 'Your 3D model is ready'
                 : activeJob.status === 'failed'
-                  ? 'Job failed'
+                  ? 'Build stopped'
                   : activeJob.status === 'queued'
                     ? activeJob.queuePosition > 0
-                      ? `Queued (#${activeJob.queuePosition} behind active job)`
-                      : 'Queued'
+                      ? `In queue (#${activeJob.queuePosition})`
+                      : 'Starting...'
                     : activeJob.stage === 'switching_fallback'
-                      ? 'Switching to fallback model'
-                      : 'Processing'}
+                      ? 'Switching to backup engine'
+                      : 'Building 3D model'}
             </span>
             <span className="font-mono text-xs text-[#667085] tabular-nums">
               {activeJob.progress}%
@@ -694,7 +617,7 @@ export function UploadPanel({
             <div className="mt-3 flex items-start gap-2 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-2.5 text-xs text-[#1E40AF]">
               <ArrowRightLeft className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
-                Switched to fallback model <strong>{activeJob.modelUsed}</strong>.
+                Used backup engine <strong>{activeJob.modelUsed}</strong>.
               </span>
             </div>
           )}
@@ -705,7 +628,7 @@ export function UploadPanel({
       {errorBanner && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3.5 text-xs text-[#991B1B]"
+          className="flex items-start gap-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" />
           <div className="min-w-0">
@@ -715,36 +638,186 @@ export function UploadPanel({
         </div>
       )}
 
-      {/* Collapsible Failure-Path Verification Helper */}
+      {/* Collapsible Advanced Options (keeps beginners completely uncluttered!) */}
       <div className="border-t border-[#ECEEF2] pt-3.5">
         <button
           type="button"
-          onClick={() => setChecksOpen((o) => !o)}
-          className="flex w-full items-center justify-between text-xs font-medium text-[#667085] hover:text-[#111318]"
+          onClick={() => setMoreOpen((o) => !o)}
+          aria-expanded={moreOpen}
+          className="flex w-full items-center justify-between text-xs font-medium text-[#475467] hover:text-[#111318]"
         >
-          <span>
-            Failure-path checks
-            {simulateFailure !== 'none' ? ` · ${simulateFailure.replace(/_/g, ' ')}` : ''}
+          <span className="inline-flex items-center gap-1.5">
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            More options
           </span>
-          {checksOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          {moreOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
         </button>
 
-        {checksOpen && (
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
-            {FAILURE_CHECKS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSimulateFailureChange(item.id)}
-                className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  simulateFailure === item.id
-                    ? 'border-[#111318] bg-[#111318] text-white'
-                    : 'border-[#E4E7EC] bg-[#F8F9FB] text-[#475467] hover:border-[#CFD5DF]'
-                }`}
+        {moreOpen && (
+          <div className="mt-3.5 flex flex-col gap-3.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="object-type-select"
+                  className="mb-1.5 block text-xs font-medium text-[#475467]"
+                >
+                  Object type
+                </label>
+                <select
+                  id="object-type-select"
+                  value={objectType}
+                  onChange={(e) => onObjectTypeChange(e.target.value as ObjectTypePreset)}
+                  className="w-full rounded-lg border border-[#DCE1E8] bg-[#F8F9FB] px-2.5 py-2 text-xs font-medium text-[#111318] focus:border-[#2563EB] focus:outline-none"
+                >
+                  {OBJECT_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <span className="mb-1.5 block text-xs font-medium text-[#475467]">
+                  Detail level
+                </span>
+                <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-[#F2F4F7] p-0.5">
+                  {QUALITY_PRESETS.map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => onQualityPresetChange(q.id)}
+                      className={`rounded-md py-1.5 text-[11px] font-medium transition-colors ${
+                        qualityPreset === q.id
+                          ? 'bg-white text-[#111318] shadow-xs'
+                          : 'text-[#667085] hover:text-[#111318]'
+                      }`}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="text-prompt-input"
+                  className="text-xs font-medium text-[#475467]"
+                >
+                  Extra detail note
+                </label>
+                <div
+                  role="radiogroup"
+                  aria-label="Prompt fidelity mode"
+                  className="grid grid-cols-2 gap-0.5 rounded-lg bg-[#F2F4F7] p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={promptMode === 'faithful'}
+                    onClick={() => onPromptModeChange('faithful')}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      promptMode === 'faithful'
+                        ? 'bg-white text-[#111318] shadow-xs'
+                        : 'text-[#667085] hover:text-[#111318]'
+                    }`}
+                  >
+                    Faithful
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={promptMode === 'creative'}
+                    onClick={() => onPromptModeChange('creative')}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      promptMode === 'creative'
+                        ? 'bg-white text-[#111318] shadow-xs'
+                        : 'text-[#667085] hover:text-[#111318]'
+                    }`}
+                  >
+                    Creative
+                  </button>
+                </div>
+              </div>
+              <input
+                id="text-prompt-input"
+                type="text"
+                value={textPrompt}
+                onChange={(e) => onTextPromptChange(e.target.value)}
+                placeholder={
+                  promptMode === 'faithful'
+                    ? 'Optional notes matching the photo'
+                    : 'e.g. brushed gold trim, matte finish'
+                }
+                className="w-full rounded-lg border border-[#DCE1E8] bg-[#F8F9FB] px-3 py-2 text-xs text-[#111318] placeholder:text-[#98A2B3] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="back-hint-input"
+                className="mb-1.5 block text-xs font-medium text-[#475467]"
               >
-                {item.label}
+                Describe the back or sides
+              </label>
+              <input
+                id="back-hint-input"
+                type="text"
+                value={backHint}
+                onChange={(e) => onBackHintChange(e.target.value)}
+                placeholder="e.g. smooth black back, brushed silver cap"
+                className="w-full rounded-lg border border-[#DCE1E8] bg-[#F8F9FB] px-3 py-2 text-xs text-[#111318] placeholder:text-[#98A2B3] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            {/* Secondary Cloud Engine Switch */}
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-[#475467]">Cloud GPU preference</span>
+              <select
+                aria-label="Cloud GPU preference"
+                value={modelChoice === 'hunyuan3d' ? 'hunyuan3d' : 'instantmesh'}
+                onChange={(e) => onModelChoiceChange(e.target.value as ModelChoice)}
+                className="rounded-md border border-[#DCE1E8] bg-[#F8F9FB] px-2 py-1 text-xs font-medium text-[#111318]"
+              >
+                <option value="instantmesh">InstantMesh (online)</option>
+                <option value="hunyuan3d">Hunyuan3D-2</option>
+              </select>
+            </div>
+
+            {/* Quiet developer test helper tucked cleanly inside More options */}
+            <div className="border-t border-[#ECEEF2] pt-2.5">
+              <button
+                type="button"
+                onClick={() => setChecksOpen((o) => !o)}
+                className="flex w-full items-center justify-between text-[11px] font-medium text-[#98A2B3] hover:text-[#475467]"
+              >
+                <span>
+                  Error simulation checks
+                  {simulateFailure !== 'none' ? ` · ${simulateFailure.replace(/_/g, ' ')}` : ''}
+                </span>
+                {checksOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
               </button>
-            ))}
+              {checksOpen && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {FAILURE_CHECKS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSimulateFailureChange(item.id)}
+                      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        simulateFailure === item.id
+                          ? 'border-[#111318] bg-[#111318] text-white'
+                          : 'border-[#E4E7EC] bg-[#F8F9FB] text-[#475467] hover:border-[#CFD5DF]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

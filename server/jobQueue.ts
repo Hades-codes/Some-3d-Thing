@@ -66,11 +66,13 @@ export class InMemoryJobQueue {
     const nowIso = new Date().toISOString();
     const id = `job_${crypto.randomBytes(6).toString('hex')}`;
     const primaryModel =
-      input.requestedModel === 'local_relief'
-        ? 'Local Relief Mesh Engine'
-        : input.requestedModel === 'instantmesh'
-          ? this.config.fallbackModelSpace
-          : this.config.primaryModelSpace;
+      input.requestedModel === 'parametric_ai'
+        ? 'AI Parametric 3D Studio'
+        : input.requestedModel === 'local_relief'
+          ? 'Smooth Contour Mesh Engine'
+          : input.requestedModel === 'instantmesh'
+            ? this.config.fallbackModelSpace
+            : this.config.primaryModelSpace;
     const fallbackModel =
       input.requestedModel === 'instantmesh'
         ? this.config.primaryModelSpace
@@ -249,9 +251,11 @@ export class InMemoryJobQueue {
         job,
         'generating_model',
         58,
-        task.requestedModel === 'local_relief'
-          ? 'Reconstructing watertight 3D mesh from cutout silhouette.'
-          : `Sending cutout to ${job.primaryModel} Space.`,
+        task.requestedModel === 'parametric_ai'
+          ? 'Analyzing object geometry & materials to build smooth multi-part 3D CAD mesh.'
+          : task.requestedModel === 'local_relief'
+            ? 'Reconstructing watertight 3D mesh from cutout silhouette.'
+            : `Sending cutout to ${job.primaryModel} Space.`,
         {
           originalUrl: savedOriginal.url,
           bgRemovedUrl: savedCutout.url,
@@ -265,6 +269,7 @@ export class InMemoryJobQueue {
         config: this.config,
         requestedModel: task.requestedModel,
         bgRemovedPng: cutout.bgRemovedPng,
+        originalPng: cutout.originalPng,
         simulateFailure: task.simulateFailure,
         spaceCaller: this.spaceCaller,
         onFallbackSwitch: (fromModel, toModel, reason) => {

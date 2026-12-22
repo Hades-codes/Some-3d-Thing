@@ -1,6 +1,7 @@
 import type {
   BenchmarkReport,
   CacheStats,
+  ErrorCode,
   MeshQualityPreset,
   ModelChoice,
   MultiViewSession,
@@ -10,6 +11,18 @@ import type {
 } from '../shared/types.ts';
 import type { MaterialEdit } from '../shared/materialPrompt.ts';
 import { getClientUserId } from './api.ts';
+
+export class MultiViewApiError extends Error {
+  readonly code: ErrorCode;
+  readonly status: number;
+
+  constructor(code: ErrorCode, message: string, status: number) {
+    super(message);
+    this.name = 'MultiViewApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
 
 export async function createMultiViewSession(params: {
   files: Array<{ file: File; slot: ViewSlot }>;
@@ -44,10 +57,17 @@ export async function createMultiViewSession(params: {
   const body = (await res.json().catch(() => ({}))) as {
     session?: MultiViewSession;
     cacheStats?: CacheStats;
+    errorCode?: ErrorCode;
     message?: string;
   };
   if (!res.ok || !body.session) {
-    throw new Error(body.message || 'Could not start multi-view session.');
+    const fallbackCode: ErrorCode =
+      res.status === 413 ? 'FILE_TOO_LARGE' : res.status === 400 ? 'INVALID_FILE' : 'INTERNAL_ERROR';
+    throw new MultiViewApiError(
+      body.errorCode ?? fallbackCode,
+      body.message || `Could not start multi-view session (HTTP ${res.status}).`,
+      res.status,
+    );
   }
   return {
     session: body.session,
@@ -63,8 +83,8 @@ export async function approveView(
     `/api/multiview/sessions/${encodeURIComponent(sessionId)}/views/${slot}/approve`,
     { method: 'POST' },
   );
-  const body = (await res.json()) as { session?: MultiViewSession; message?: string };
-  if (!res.ok || !body.session) throw new Error(body.message || 'Failed to approve view.');
+  const body = (await res.json().catch(() => ({}))) as { session?: MultiViewSession; message?: string };
+  if (!res.ok || !body.session) throw new Error(body.message || `Failed to approve view (HTTP ${res.status}).`);
   return body.session;
 }
 
@@ -81,8 +101,8 @@ export async function regenerateView(
       body: JSON.stringify({ promptHint: promptHint ?? '' }),
     },
   );
-  const body = (await res.json()) as { session?: MultiViewSession; message?: string };
-  if (!res.ok || !body.session) throw new Error(body.message || 'Failed to regenerate view.');
+  const body = (await res.json().catch(() => ({}))) as { session?: MultiViewSession; message?: string };
+  if (!res.ok || !body.session) throw new Error(body.message || `Failed to regenerate view (HTTP ${res.status}).`);
   return body.session;
 }
 
@@ -102,13 +122,13 @@ export async function buildCandidateModels(params: {
       }),
     },
   );
-  const body = (await res.json()) as {
+  const body = (await res.json().catch(() => ({}))) as {
     session?: MultiViewSession;
     cacheStats?: CacheStats;
     message?: string;
   };
   if (!res.ok || !body.session) {
-    throw new Error(body.message || 'Failed to generate candidate models.');
+    throw new Error(body.message || `Failed to generate candidate models (HTTP ${res.status}).`);
   }
   return {
     session: body.session,
@@ -128,21 +148,21 @@ export async function selectCandidate(
       body: JSON.stringify({ candidateId }),
     },
   );
-  const body = (await res.json()) as { session?: MultiViewSession; message?: string };
-  if (!res.ok || !body.session) throw new Error(body.message || 'Failed to select candidate.');
+  const body = (await res.json().catch(() => ({}))) as { session?: MultiViewSession; message?: string };
+  if (!res.ok || !body.session) throw new Error(body.message || `Failed to select candidate (HTTP ${res.status}).`);
   return body.session;
 }
 
 export async function fetchCacheStats(): Promise<CacheStats> {
   const res = await fetch('/api/cache/stats');
   if (!res.ok) return { entries: 0, hits: 0, misses: 0, hitRate: 0 };
-  return (await res.json()) as CacheStats;
+  return (await res.json().catch(() => ({ entries: 0, hits: 0, misses: 0, hitRate: 0 }))) as CacheStats;
 }
 
 export async function fetchLatestBenchmark(): Promise<BenchmarkReport | null> {
   const res = await fetch('/api/benchmark');
   if (!res.ok) return null;
-  const body = (await res.json()) as { report: BenchmarkReport | null };
+  const body = (await res.json().catch(() => ({ report: null }))) as { report: BenchmarkReport | null };
   return body.report;
 }
 
@@ -152,8 +172,8 @@ export async function runBenchmark(preset: MeshQualityPreset): Promise<Benchmark
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ preset }),
   });
-  const body = (await res.json()) as { report?: BenchmarkReport; message?: string };
-  if (!res.ok || !body.report) throw new Error(body.message || 'Benchmark failed.');
+  const body = (await res.json().catch(() => ({}))) as { report?: BenchmarkReport; message?: string };
+  if (!res.ok || !body.report) throw new Error(body.message || `Benchmark failed (HTTP ${res.status}).`);
   return body.report;
 }
 

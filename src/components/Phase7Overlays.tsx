@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
+  AlertCircle,
   Check,
-  Flag,
   HelpCircle,
   MessageSquarePlus,
   ShieldAlert,
@@ -70,7 +70,11 @@ export function OnboardingTourModal({
               type="button"
               onClick={() => {
                 if (isLast) {
-                  localStorage.setItem('forma3d_tour_done', '1');
+                  try {
+                    localStorage.setItem('forma3d_tour_done', '1');
+                  } catch {
+                    // Ignore storage restrictions in private/embedded contexts
+                  }
                   onClose();
                 } else {
                   setStep((s) => s + 1);
@@ -120,23 +124,31 @@ export function FloatingFeedbackWidget() {
   const [category, setCategory] = useState<'idea' | 'bug' | 'ux' | 'praise'>('idea');
   const [text, setText] = useState('');
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [isError, setIsError] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setDoneMsg(null);
+    setIsError(false);
     const url = tab === 'feedback' ? '/api/safety/feedback' : '/api/safety/report';
     const body =
       tab === 'feedback'
         ? { category, message: text }
         : { targetType: 'portfolio', targetId: 'active_session', reason: text };
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const data = (await res.json().catch(() => ({}))) as { message?: string };
-    setDoneMsg(data.message || (res.ok ? 'Submitted!' : 'Error submitting.'));
-    if (res.ok) setText('');
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as { message?: string };
+      setIsError(!res.ok);
+      setDoneMsg(data.message || (res.ok ? 'Submitted!' : `Error submitting (HTTP ${res.status}).`));
+      if (res.ok) setText('');
+    } catch {
+      setIsError(true);
+      setDoneMsg('Network error. Please try again.');
+    }
   };
 
   return (
@@ -199,32 +211,27 @@ export function FloatingFeedbackWidget() {
               {tab === 'report' ? 'Send report' : 'Send feedback'}
             </button>
             {doneMsg && (
-              <p className="inline-flex items-center gap-1 text-[11px] text-[#15803D]">
-                <Check className="h-3 w-3" /> {doneMsg}
+              <p
+                role={isError ? 'alert' : 'status'}
+                className={`inline-flex items-center gap-1 text-[11px] ${
+                  isError ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                }`}
+              >
+                {isError ? <AlertCircle className="h-3 w-3 shrink-0" /> : <Check className="h-3 w-3 shrink-0" />}
+                {doneMsg}
               </p>
             )}
           </form>
         </div>
       ) : (
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => { setTab('report'); setOpen(true); }}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#DCE1E8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#475467] shadow-xs hover:text-[#DC2626]"
-            title="Report content"
-          >
-            <Flag className="h-3.5 w-3.5" />
-            Report
-          </button>
-          <button
-            type="button"
-            onClick={() => { setTab('feedback'); setOpen(true); }}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#111318] px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-[#232732]"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            Feedback
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => { setTab('feedback'); setOpen(true); }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE1E8] bg-white px-3 py-1.5 text-xs font-medium text-[#344054] shadow-xs transition-colors hover:border-[#98A2B3] hover:text-[#111318]"
+        >
+          <MessageSquarePlus className="h-3.5 w-3.5" />
+          Feedback
+        </button>
       )}
     </div>
   );

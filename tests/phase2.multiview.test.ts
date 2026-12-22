@@ -203,6 +203,81 @@ describe('Phase 2 multi-view, post-processing, cache, exports & benchmark', () =
     assert.equal(Buffer.from(await usdz.arrayBuffer()).readUInt32LE(0), 0x04034b50);
   });
 
+  it('handles >4 files, empty/unknown presets, moderated hints, and invalid session IDs without 500s', async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'forma3d-p2-reg-'));
+    const config: ServerConfig = {
+      port: 0,
+      primaryModelSpace: 'mock/TripoSR',
+      fallbackModelSpace: 'mock/InstantMesh',
+      multiviewModelChain: ['sudo-ai/zero123plus-v1.2'],
+      hunyuanPaintEnabled: false,
+      modelTimeoutMs: 5000,
+      hfToken: null,
+      supabaseUrl: null,
+      supabaseServiceRoleKey: null,
+      supabaseStorageBucket: 'models-glb',
+      localStorageDir: tempDir,
+      maxUploadBytes: 10 * 1024 * 1024,
+      gpuProviderOrder: ['local_gpu', 'remote_worker', 'hf_space'],
+      localGpuUrl: null,
+      localGpuApiKey: null,
+      remoteWorkerUrl: null,
+      remoteWorkerToken: null,
+      remoteWorkerKind: 'modal',
+      ownerEmails: [],
+      ownerApiKey: null,
+    };
+    const { app } = createApiApp({ config });
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server!.once('listening', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const rawImg = await fs.readFile('src/assets/images/sample_vintage_camera_1797682521175.jpg');
+
+    // 1. 5 files -> 400 INVALID_FILE (not 500)
+    const fiveForm = new FormData();
+    for (let i = 0; i < 5; i++) {
+      fiveForm.append('images', new Blob([new Uint8Array(rawImg)], { type: 'image/jpeg' }), `img_${i}.jpg`);
+    }
+    const fiveRes = await fetch(`${baseUrl}/api/multiview/sessions`, { method: 'POST', body: fiveForm });
+    assert.equal(fiveRes.status, 400);
+    const fiveBody = (await fiveRes.json()) as { errorCode?: string };
+    assert.equal(fiveBody.errorCode, 'INVALID_FILE');
+
+    // 2. Empty/unknown objectType & model -> 201 with safe defaults (not 500)
+    const defaultsForm = new FormData();
+    defaultsForm.append('images', new Blob([new Uint8Array(rawImg)], { type: 'image/jpeg' }), 'camera.jpg');
+    defaultsForm.append('objectType', '');
+    defaultsForm.append('qualityPreset', 'ultra_unknown');
+    defaultsForm.append('model', 'nonexistent_model');
+    const defaultsRes = await fetch(`${baseUrl}/api/multiview/sessions`, { method: 'POST', body: defaultsForm });
+    assert.equal(defaultsRes.status, 201);
+
+    // 3. Moderated prompt hint -> 400 MODERATION_BLOCKED
+    const modForm = new FormData();
+    modForm.append('images', new Blob([new Uint8Array(rawImg)], { type: 'image/jpeg' }), 'camera.jpg');
+    modForm.append('backHint', 'ransomware payload on back');
+    const modRes = await fetch(`${baseUrl}/api/multiview/sessions`, { method: 'POST', body: modForm });
+    assert.equal(modRes.status, 400);
+    const modBody = (await modRes.json()) as { errorCode?: string };
+    assert.equal(modBody.errorCode, 'MODERATION_BLOCKED');
+
+    // 4. Invalid session ID on approve & regenerate -> 400 (not 404/500)
+    const badApprove = await fetch(`${baseUrl}/api/multiview/sessions/bad_id/views/left/approve`, {
+      method: 'POST',
+    });
+    assert.equal(badApprove.status, 400);
+
+    const badRegen = await fetch(`${baseUrl}/api/multiview/sessions/bad_id/views/left/regenerate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ promptHint: 'clean matte finish' }),
+    });
+    assert.equal(badRegen.status, 400);
+  });
+
   it('benchmark shows Phase 2 beats or matches Phase 1 with 100% watertightness and < 5 MB', async () => {
     const report = await runPhaseBenchmark('standard');
     assert.equal(report.assets.length, 3);

@@ -102,6 +102,10 @@ export function AccountAndStatusPanel({ section }: AccountAndStatusPanelProps) {
   // Report form
   const [reportReason, setReportReason] = useState('');
   const [reportMsg, setReportMsg] = useState<string | null>(null);
+  const [reportIsError, setReportIsError] = useState(false);
+  const [cleanupIsError, setCleanupIsError] = useState(false);
+  const [modError, setModError] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -144,72 +148,121 @@ export function AccountAndStatusPanel({ section }: AccountAndStatusPanelProps) {
     e.preventDefault();
     setAuthMsg(null);
     const endpoint = isSignup ? '/api/auth/signup' : '/api/auth/signin';
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, displayName: isSignup ? displayName : undefined }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { user?: AuthUserView; message?: string };
-    if (!res.ok || !body.user) {
-      setAuthMsg(body.message || 'Authentication failed.');
-      return;
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, displayName: isSignup ? displayName : undefined }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { user?: AuthUserView; message?: string };
+      if (!res.ok || !body.user) {
+        setAuthMsg(body.message || `Authentication failed (HTTP ${res.status}).`);
+        return;
+      }
+      setUser(body.user);
+      setPassword('');
+      setAuthMsg(isSignup ? 'Account created and signed in.' : 'Signed in successfully.');
+      void refreshAll();
+    } catch {
+      setAuthMsg('Network error while contacting authentication service.');
     }
-    setUser(body.user);
-    setPassword('');
-    setAuthMsg(isSignup ? 'Account created and signed in.' : 'Signed in successfully.');
-    void refreshAll();
   };
 
   const handleSignout = async () => {
-    await fetch('/api/auth/signout', { method: 'POST' });
-    setUser(null);
-    setAuthMsg('Signed out.');
-    void refreshAll();
+    try {
+      const res = await fetch('/api/auth/signout', { method: 'POST' });
+      if (!res.ok) {
+        setAuthMsg(`Could not sign out cleanly (HTTP ${res.status}).`);
+        return;
+      }
+      setUser(null);
+      setAuthMsg('Signed out.');
+      void refreshAll();
+    } catch {
+      setAuthMsg('Network error while signing out.');
+    }
   };
 
   const handleShareProject = async (projectId: string) => {
-    const res = await fetch(`/api/dashboard/projects/${encodeURIComponent(projectId)}/share`, {
-      method: 'POST',
-    });
-    const data = (await res.json().catch(() => ({}))) as { shareUrl?: string };
-    if (res.ok && data.shareUrl) {
-      const fullUrl = `${window.location.origin}${data.shareUrl}`;
-      await navigator.clipboard?.writeText(fullUrl).catch(() => {});
-      setCopiedId(projectId);
-      setTimeout(() => setCopiedId(null), 2000);
-      void refreshAll();
+    setShareError(null);
+    try {
+      const res = await fetch(`/api/dashboard/projects/${encodeURIComponent(projectId)}/share`, {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as { shareUrl?: string; message?: string };
+      if (res.ok && data.shareUrl) {
+        const fullUrl = `${window.location.origin}${data.shareUrl}`;
+        await navigator.clipboard?.writeText(fullUrl).catch(() => {});
+        setCopiedId(projectId);
+        setTimeout(() => setCopiedId(null), 2000);
+        void refreshAll();
+      } else {
+        setShareError(data.message || `Could not create share link (HTTP ${res.status}).`);
+      }
+    } catch {
+      setShareError('Network error while creating share link.');
     }
   };
 
   const handleCleanup = async () => {
-    const res = await fetch('/api/safety/storage-cleanup', { method: 'POST' });
-    const data = (await res.json().catch(() => ({}))) as { deletedUploads?: number; reclaimedBytes?: number };
-    setCleanupMsg(`Cleanup complete: ${data.deletedUploads ?? 0} expired upload(s) removed, ${data.reclaimedBytes ?? 0} B reclaimed.`);
-    void refreshAll();
+    setCleanupMsg(null);
+    setCleanupIsError(false);
+    try {
+      const res = await fetch('/api/safety/storage-cleanup', { method: 'POST' });
+      const data = (await res.json().catch(() => ({}))) as { deletedUploads?: number; reclaimedBytes?: number; message?: string };
+      if (!res.ok) {
+        setCleanupIsError(true);
+        setCleanupMsg(data.message || `Cleanup failed (HTTP ${res.status}).`);
+        return;
+      }
+      setCleanupMsg(`Cleanup complete: ${data.deletedUploads ?? 0} expired upload(s) removed, ${data.reclaimedBytes ?? 0} B reclaimed.`);
+      void refreshAll();
+    } catch {
+      setCleanupIsError(true);
+      setCleanupMsg('Network error while running storage cleanup.');
+    }
   };
 
   const handleTestModeration = async () => {
-    const res = await fetch('/api/safety/moderate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: modText, kind: 'prompt' }),
-    });
-    if (res.ok) {
-      setModResult((await res.json()) as { allowed: boolean; severity: string; reasons: string[] });
+    setModError(null);
+    try {
+      const res = await fetch('/api/safety/moderate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: modText, kind: 'prompt' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { allowed?: boolean; severity?: string; reasons?: string[]; message?: string };
+      if (!res.ok || typeof data.allowed !== 'boolean') {
+        setModResult(null);
+        setModError(data.message || `Moderation check failed (HTTP ${res.status}).`);
+        return;
+      }
+      setModResult({ allowed: data.allowed, severity: data.severity ?? 'ok', reasons: data.reasons ?? [] });
+    } catch {
+      setModResult(null);
+      setModError('Network error while checking moderation.');
     }
   };
 
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/safety/report', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetType: 'prompt', targetId: 'studio', reason: reportReason }),
-    });
-    const data = (await res.json().catch(() => ({}))) as { message?: string };
-    setReportMsg(data.message || 'Submitted.');
-    if (res.ok) setReportReason('');
-    void refreshAll();
+    setReportMsg(null);
+    setReportIsError(false);
+    try {
+      const res = await fetch('/api/safety/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetType: 'prompt', targetId: 'studio', reason: reportReason }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { message?: string };
+      setReportIsError(!res.ok);
+      setReportMsg(data.message || (res.ok ? 'Submitted.' : `Report failed (HTTP ${res.status}).`));
+      if (res.ok) setReportReason('');
+      void refreshAll();
+    } catch {
+      setReportIsError(true);
+      setReportMsg('Network error while submitting report.');
+    }
   };
 
   if (section === 'glossary') {
@@ -385,6 +438,9 @@ export function AccountAndStatusPanel({ section }: AccountAndStatusPanelProps) {
                 Check
               </button>
             </div>
+            {modError && (
+              <p role="alert" className="text-xs text-[#B91C1C]">{modError}</p>
+            )}
             {modResult && (
               <div
                 className={`rounded-md border px-3 py-2 text-xs ${
@@ -420,7 +476,11 @@ export function AccountAndStatusPanel({ section }: AccountAndStatusPanelProps) {
               >
                 Submit report
               </button>
-              {reportMsg && <span className="text-xs text-[#15803D]">{reportMsg}</span>}
+              {reportMsg && (
+                <span className={`text-xs ${reportIsError ? 'text-[#B91C1C]' : 'text-[#15803D]'}`}>
+                  {reportMsg}
+                </span>
+              )}
             </div>
           </form>
         </div>
@@ -533,7 +593,11 @@ export function AccountAndStatusPanel({ section }: AccountAndStatusPanelProps) {
             <Trash2 className="h-3.5 w-3.5" />
             Run cleanup now
           </button>
-          {cleanupMsg && <p className="text-[11px] text-[#15803D]">{cleanupMsg}</p>}
+          {cleanupMsg && (
+            <p className={`text-[11px] ${cleanupIsError ? 'text-[#B91C1C]' : 'text-[#15803D]'}`}>
+              {cleanupMsg}
+            </p>
+          )}
         </div>
       </div>
 
@@ -544,6 +608,9 @@ export function AccountAndStatusPanel({ section }: AccountAndStatusPanelProps) {
             <FolderKanban className="h-4 w-4 text-[#2563EB]" />
             Saved Portfolios & Shareable Links ({projects.length})
           </h3>
+          {shareError && (
+            <p role="alert" className="mb-2 text-xs text-[#B91C1C]">{shareError}</p>
+          )}
           {projects.length === 0 ? (
             <p className="rounded-lg border border-dashed border-[#DCE1E8] bg-[#F8F9FB] p-6 text-center text-xs text-[#667085]">
               No saved portfolios yet. Open Studio → Portfolio Builder and click <strong>Publish</strong> or save a draft to see version history and shareable links here.

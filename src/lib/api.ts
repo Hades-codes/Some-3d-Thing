@@ -41,7 +41,7 @@ export class ApiError extends Error {
 export async function fetchPublicConfig(): Promise<PublicAppConfig> {
   const res = await fetch('/api/config');
   if (!res.ok) {
-    throw new ApiError('INTERNAL_ERROR', 'Failed to load server configuration.', res.status);
+    throw new ApiError('INTERNAL_ERROR', `Failed to load server configuration (HTTP ${res.status}).`, res.status);
   }
   return res.json() as Promise<PublicAppConfig>;
 }
@@ -51,10 +51,10 @@ export async function fetchJobs(): Promise<JobRecord[]> {
     headers: { 'x-user-id': getClientUserId() },
   });
   if (!res.ok) {
-    throw new ApiError('INTERNAL_ERROR', 'Failed to load job history.', res.status);
+    throw new ApiError('INTERNAL_ERROR', `Failed to load job history (HTTP ${res.status}).`, res.status);
   }
-  const data = (await res.json()) as { jobs: JobRecord[] };
-  return data.jobs;
+  const data = (await res.json().catch(() => ({ jobs: [] }))) as { jobs?: JobRecord[] };
+  return Array.isArray(data.jobs) ? data.jobs : [];
 }
 
 export async function fetchJob(jobId: string): Promise<JobRecord> {
@@ -108,7 +108,7 @@ export async function submitJob(params: {
   if (!res.ok || !body.jobId || !body.job) {
     throw new ApiError(
       body.errorCode ?? (res.status === 413 ? 'FILE_TOO_LARGE' : 'INVALID_FILE'),
-      body.message ?? 'Upload rejected by the server.',
+      body.message ?? `Upload rejected by the server (HTTP ${res.status}).`,
       res.status,
     );
   }

@@ -100,7 +100,7 @@ export async function runPhaseBenchmark(
     }
 
     const multiviewBoost = viewsPassed / 5;
-    const bundles = await generateAndRankFourCandidates({
+    const { bundles } = await generateAndRankFourCandidates({
       sessionId: `bench_${asset.id}`,
       referencePng: cutout.bgRemovedPng,
       qualityPreset: preset,

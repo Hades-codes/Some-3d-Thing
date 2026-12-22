@@ -294,11 +294,37 @@ export function createPhase5Router() {
         return;
       }
       if (part === 'sections') {
-        const sections = z.array(BriefSectionSchema).min(3).max(7).parse(obj.sections);
+        const rawSections = Array.isArray(obj.sections) ? obj.sections.slice(0, 7) : [];
+        const normalizedSections = rawSections.map((entry, idx) => {
+          const item = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+          return {
+            id: typeof item.id === 'string' && item.id.trim() ? item.id : `sec_${idx + 1}`,
+            name: typeof item.name === 'string' && item.name.trim() ? item.name : `Section ${idx + 1}`,
+            goal: typeof item.goal === 'string' && item.goal.trim() ? item.goal : 'Guide visitor attention clearly.',
+            layoutNote: typeof item.layoutNote === 'string' && item.layoutNote.trim() ? item.layoutNote : 'Clean responsive grid.',
+            why: typeof item.why === 'string' && item.why.trim() ? item.why : 'Supports clear story flow.',
+          };
+        });
+        const sections = z.array(BriefSectionSchema).min(1).max(7).parse(normalizedSections);
         res.json({ ok: true, part, data: { sections } });
         return;
       }
-      const assetPlan = z.array(AssetPlanItemSchema).min(2).max(7).parse(obj.assetPlan);
+      const rawAssets = Array.isArray(obj.assetPlan) ? obj.assetPlan.slice(0, 7) : [];
+      const validSources = new Set(['user_provided', 'svg_extrude', 'image_to_3d', 'code_to_3d']);
+      const validPriorities = new Set(['essential', 'recommended', 'optional']);
+      const normalizedAssets = rawAssets.map((entry, idx) => {
+        const item = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+        const src = typeof item.source === 'string' && validSources.has(item.source) ? item.source : 'image_to_3d';
+        const prio = typeof item.priority === 'string' && validPriorities.has(item.priority) ? item.priority : 'recommended';
+        return {
+          id: typeof item.id === 'string' && item.id.trim() ? item.id : `asset_${idx + 1}`,
+          asset: typeof item.asset === 'string' && item.asset.trim() ? item.asset : `Visual Asset ${idx + 1}`,
+          source: src,
+          priority: prio,
+          why: typeof item.why === 'string' && item.why.trim() ? item.why : 'Reinforces the visual concept.',
+        };
+      });
+      const assetPlan = z.array(AssetPlanItemSchema).min(1).max(7).parse(normalizedAssets);
       res.json({ ok: true, part, data: { assetPlan } });
     } catch (err) {
       res.status(502).json({

@@ -9,7 +9,11 @@ import {
 import { PlatformStore, signSessionToken, verifySessionToken } from '../server/platformStore.ts';
 import { loadServerConfig } from '../server/config.ts';
 import { QuotaManager, SlidingRateLimiter, USER_DAILY_LIMITS } from '../src/shared/phase7Safety.ts';
-import { ModelGenerationError } from '../server/modelClient.ts';
+import {
+  ModelGenerationError,
+  extractGlbUrlFromGradioData,
+  resolveGradioExecutionPlan,
+} from '../server/modelClient.ts';
 
 function fakeGlb(): Buffer {
   const b = Buffer.alloc(16);
@@ -186,4 +190,32 @@ test('Local GPU VRAM docs and one-command setup scripts exist and cover all mode
   assert.match(sh, /local_gpu_worker\.py/);
   assert.match(sh, /\/generate-3d/);
   assert.match(sh, /\/generate-views/);
+});
+
+test('Gradio caller resolves InstantMesh pipeline cleanly and prefers .glb over .obj', () => {
+  // Exact endpoints reported by TencentARC/InstantMesh
+  const instantMeshPlan = resolveGradioExecutionPlan([
+    '/load_example',
+    '/check_input_image',
+    '/preprocess',
+    '/generate_mvs',
+    '/make3d',
+  ]);
+  assert.deepEqual(instantMeshPlan, { kind: 'instantmesh_pipeline' });
+
+  const tripoPlan = resolveGradioExecutionPlan(['/check_input_image', '/preprocess', '/generate']);
+  assert.deepEqual(tripoPlan, { kind: 'triposr_pipeline' });
+
+  const singlePlan = resolveGradioExecutionPlan(['/predict']);
+  assert.deepEqual(singlePlan, { kind: 'single_endpoint', endpoint: '/predict' });
+
+  const unsupported = resolveGradioExecutionPlan(['/load_example', '/check_input_image']);
+  assert.equal(unsupported.kind, 'unsupported');
+
+  // InstantMesh /make3d returns [OBJ, GLB] — must always select GLB
+  const picked = extractGlbUrlFromGradioData([
+    { url: 'https://tencentarc-instantmesh.hf.space/file=/tmp/out.obj', orig_name: 'out.obj' },
+    { url: 'https://tencentarc-instantmesh.hf.space/file=/tmp/out.glb', orig_name: 'out.glb' },
+  ]);
+  assert.equal(picked, 'https://tencentarc-instantmesh.hf.space/file=/tmp/out.glb');
 });

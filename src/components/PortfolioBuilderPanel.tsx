@@ -211,6 +211,7 @@ export function PortfolioBuilderPanel({
   const handleGenerateAiImage = async () => {
     if (!aiImagePrompt.trim()) return;
     setIsGeneratingImage(true);
+    setNotice(null);
     try {
       const res = await fetch('/api/portfolio/generate-image', {
         method: 'POST',
@@ -222,21 +223,26 @@ export function PortfolioBuilderPanel({
           paletteInk: doc.theme.palette.ink,
         }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         asset?: PortfolioDocument['assets'][number];
+        message?: string;
       };
-      if (res.ok && data.asset) {
-        const asset = data.asset;
-        commitDoc(
-          {
-            ...doc,
-            assets: [asset, ...doc.assets].slice(0, 12),
-            projects: doc.projects.map((p, idx) => (idx === 0 ? { ...p, assetId: asset.id } : p)),
-          },
-          `Added artwork: ${asset.label}`,
-        );
-        setNotice(`Added "${asset.label}" to your portfolio assets.`);
+      if (!res.ok || !data.asset) {
+        setNotice(data.message || `Could not generate artwork (HTTP ${res.status}).`);
+        return;
       }
+      const asset = data.asset;
+      commitDoc(
+        {
+          ...doc,
+          assets: [asset, ...doc.assets].slice(0, 12),
+          projects: doc.projects.map((p, idx) => (idx === 0 ? { ...p, assetId: asset.id } : p)),
+        },
+        `Added artwork: ${asset.label}`,
+      );
+      setNotice(`Added "${asset.label}" to your portfolio assets.`);
+    } catch {
+      setNotice('Network error while generating artwork. Please try again.');
     } finally {
       setIsGeneratingImage(false);
     }
@@ -244,8 +250,16 @@ export function PortfolioBuilderPanel({
 
   const handleUploadImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setNotice('Please select a valid image file (PNG, JPEG, WebP, or SVG).');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
+    reader.onerror = () => {
+      setNotice('Could not read the selected image file.');
+    };
     reader.onload = () => {
       const url = typeof reader.result === 'string' ? reader.result : '';
       if (!url) return;
@@ -340,7 +354,7 @@ export function PortfolioBuilderPanel({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ event: 'portfolio_published', optIn: true }),
-        });
+        }).catch(() => {});
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Publish failed.');

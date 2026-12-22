@@ -17,7 +17,6 @@ import { AccountAndStatusPanel } from './components/AccountAndStatusPanel.tsx';
 import {
   FloatingFeedbackWidget,
   OnboardingTourModal,
-  TermsBannerNotice,
 } from './components/Phase7Overlays.tsx';
 import { EmbedModal } from './components/EmbedModal.tsx';
 import { GalleryView } from './components/GalleryView.tsx';
@@ -33,6 +32,7 @@ import {
   submitJob,
 } from './lib/api.ts';
 import {
+  MultiViewApiError,
   approveView,
   buildCandidateModels,
   createMultiViewSession,
@@ -108,7 +108,7 @@ export default function App() {
   const [warnings, setWarnings] = useState<ValidationWarning[]>([]);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  const [modelChoice, setModelChoice] = useState<ModelChoice>('local_relief');
+  const [modelChoice, setModelChoice] = useState<ModelChoice>('parametric_ai');
   const [objectType, setObjectType] = useState<ObjectTypePreset>('product');
   const [qualityPreset, setQualityPreset] = useState<MeshQualityPreset>('standard');
   const [backHint, setBackHint] = useState('');
@@ -243,6 +243,7 @@ export default function App() {
       setPreviewUrl(null);
       setInspection(null);
       setWarnings([]);
+      setMvSession(null);
 
       const result = await inspectClientImageFile(
         file,
@@ -270,15 +271,19 @@ export default function App() {
         return;
       }
       setValidationError(null);
-      setExtraViews((prev) => [
-        ...prev.slice(0, 2),
-        {
-          id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          file,
-          slot,
-          previewUrl: check.previewUrl!,
-        },
-      ]);
+      setExtraViews((prev) => {
+        const kept = prev.slice(0, 2);
+        prev.slice(2).forEach((item) => URL.revokeObjectURL(item.previewUrl));
+        return [
+          ...kept,
+          {
+            id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            file,
+            slot,
+            previewUrl: check.previewUrl!,
+          },
+        ];
+      });
     },
     [config?.maxUploadBytes],
   );
@@ -312,6 +317,13 @@ export default function App() {
 
   const handleGenerate = useCallback(async () => {
     if (!selectedFile) return;
+    if (!termsAccepted) {
+      setSubmitError({
+        code: 'TERMS_REQUIRED',
+        message: 'Please accept the Terms & Copyright/IP notice before generating.',
+      });
+      return;
+    }
     setSubmitError(null);
     setIsSubmitting(true);
     try {
@@ -336,10 +348,17 @@ export default function App() {
     } finally {
       setIsSubmitting(false);
     }
-  }, [modelChoice, promptMode, selectedFile, simulateFailure, textPrompt]);
+  }, [modelChoice, promptMode, selectedFile, simulateFailure, termsAccepted, textPrompt]);
 
   const handleStartMultiview = useCallback(async () => {
     if (!selectedFile) return;
+    if (!termsAccepted) {
+      setSubmitError({
+        code: 'TERMS_REQUIRED',
+        message: 'Please accept the Terms & Copyright/IP notice before generating.',
+      });
+      return;
+    }
     setSubmitError(null);
     setIsStartingMv(true);
     try {
@@ -360,13 +379,13 @@ export default function App() {
       setCacheStats(nextCache);
     } catch (err) {
       setSubmitError({
-        code: 'INTERNAL_ERROR',
+        code: err instanceof MultiViewApiError ? err.code : 'INTERNAL_ERROR',
         message: err instanceof Error ? err.message : 'Failed to start multi-view completion.',
       });
     } finally {
       setIsStartingMv(false);
     }
-  }, [backHint, extraViews, modelChoice, objectType, promptMode, qualityPreset, selectedFile, textPrompt]);
+  }, [backHint, extraViews, modelChoice, objectType, promptMode, qualityPreset, selectedFile, termsAccepted, textPrompt]);
 
   const handleApproveView = useCallback(
     async (slot: ViewSlot) => {
@@ -377,7 +396,7 @@ export default function App() {
         setMvSession(updated);
       } catch (err) {
         setSubmitError({
-          code: 'INTERNAL_ERROR',
+          code: err instanceof MultiViewApiError ? err.code : 'INTERNAL_ERROR',
           message: err instanceof Error ? err.message : 'Could not approve view.',
         });
       } finally {
@@ -396,7 +415,7 @@ export default function App() {
         setMvSession(updated);
       } catch (err) {
         setSubmitError({
-          code: 'INTERNAL_ERROR',
+          code: err instanceof MultiViewApiError ? err.code : 'INTERNAL_ERROR',
           message: err instanceof Error ? err.message : 'Could not regenerate view.',
         });
       } finally {
@@ -421,7 +440,7 @@ export default function App() {
         setCacheStats(nextCache);
       } catch (err) {
         setSubmitError({
-          code: 'INTERNAL_ERROR',
+          code: err instanceof MultiViewApiError ? err.code : 'INTERNAL_ERROR',
           message: err instanceof Error ? err.message : 'Failed to build 4 candidates.',
         });
       } finally {
@@ -688,8 +707,7 @@ export default function App() {
       />
 
       {activeTab === 'studio' && (
-        <main className="mx-auto max-w-[1440px] px-6 py-7 lg:px-8">
-          <TermsBannerNotice accepted={termsAccepted} onAccept={setTermsAccepted} />
+        <main className="mx-auto max-w-[1440px] px-6 py-6 lg:px-8">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div
               role="tablist"
@@ -698,12 +716,12 @@ export default function App() {
             >
               {(
                 [
-                  { id: 'image', label: 'Image-to-3D' },
-                  { id: 'code', label: 'Code-to-3D' },
-                  { id: 'effects', label: 'Effects Library' },
-                  { id: 'fonts', label: 'Font Lab' },
-                  { id: 'analyzer', label: 'Idea Analyzer' },
-                  { id: 'portfolio', label: 'Portfolio Builder' },
+                  { id: 'image', label: 'Image to 3D' },
+                  { id: 'code', label: 'Code to 3D' },
+                  { id: 'effects', label: 'Effects' },
+                  { id: 'fonts', label: 'Fonts' },
+                  { id: 'analyzer', label: 'Ideas' },
+                  { id: 'portfolio', label: 'Portfolio' },
                 ] as const
               ).map((m) => (
                 <button
@@ -768,6 +786,7 @@ export default function App() {
               promptMode={promptMode}
               textPrompt={textPrompt}
               simulateFailure={simulateFailure}
+              termsAccepted={termsAccepted}
               activeJob={activeJob}
               isSubmitting={isSubmitting}
               isStartingMultiview={isStartingMv}
@@ -784,12 +803,22 @@ export default function App() {
               onPromptModeChange={setPromptMode}
               onTextPromptChange={setTextPrompt}
               onSimulateFailureChange={setSimulateFailure}
+              onTermsAcceptedChange={setTermsAccepted}
               onGenerate={() => void handleGenerate()}
               onStartMultiview={() => void handleStartMultiview()}
               onClearFile={clearSelection}
             />
 
             <div className="flex min-w-0 flex-col gap-6">
+              {(mvSession?.fallbackNotice || activeJob?.fallbackReason) && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-xs leading-relaxed text-[#92400E]"
+                >
+                  <span className="font-semibold">Engine fallback active: </span>
+                  {mvSession?.fallbackNotice || activeJob?.fallbackReason}
+                </div>
+              )}
               <ModelViewer3D
                 modelUrl={viewerModelUrl}
                 downloadUrl={viewerDownloadUrl}
@@ -811,6 +840,7 @@ export default function App() {
                 }
                 materialEdit={materialEdit}
                 animation={animation}
+                sourcePreviewUrl={mvSession?.sourceViewUrl ?? previewUrl}
                 onOpenEmbed={() => setEmbedModalOpen(true)}
                 captureSnapshotRef={captureSnapshotRef}
               />

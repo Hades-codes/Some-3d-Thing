@@ -294,7 +294,14 @@ export function createPortfolioRouter() {
       });
 
       const rawPatch = extractJsonObject(rawText);
-      const patch = PortfolioPatchSchema.parse(rawPatch);
+      const patchParsed = PortfolioPatchSchema.safeParse(rawPatch);
+      if (!patchParsed.success) {
+        res.status(502).json({
+          message: 'The AI edit suggestion did not match the expected format. Try rephrasing (e.g. "darker theme" or "make the heading bigger").',
+        });
+        return;
+      }
+      const patch = patchParsed.data;
       const updated = applyPortfolioPatch(doc, patch);
 
       res.json({

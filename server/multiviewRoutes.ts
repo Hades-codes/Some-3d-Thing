@@ -12,7 +12,9 @@ import type {
   PromptMode,
   ViewSlot,
 } from '../src/shared/types.ts';
+import type { ParametricBlueprint } from '../src/shared/parametric3d.ts';
 import { validateImageBuffer } from '../src/shared/validation.ts';
+import { moderateImageUpload, moderateText } from '../src/shared/phase7Safety.ts';
 import { parseMaterialPrompt } from '../src/shared/materialPrompt.ts';
 import type { ServerConfig } from './config.ts';
 import { ContentCacheStore, computeContentCacheKey } from './cacheStore.ts';
@@ -35,8 +37,8 @@ const OBJECT_TYPE_SCHEMA = z
   .default('product');
 const QUALITY_PRESET_SCHEMA = z.enum(['draft', 'standard', 'high']).default('standard');
 const MODEL_CHOICE_SCHEMA = z
-  .enum(['local_relief', 'triposr', 'instantmesh'])
-  .default('local_relief');
+  .enum(['parametric_ai', 'local_relief', 'hunyuan3d', 'triposr', 'instantmesh'])
+  .default('parametric_ai');
 const EXPORT_FORMAT_SCHEMA = z.enum(['glb', 'obj', 'stl', 'usdz']);
 const PROMPT_MODE_SCHEMA = z.enum(['faithful', 'creative']).default('faithful');
 const RETEXTURE_BODY_SCHEMA = z.object({
@@ -57,6 +59,8 @@ interface StoredSessionData {
   session: MultiViewSession;
   viewBuffers: Map<ViewSlot, Buffer>;
   referencePng: Buffer;
+  originalPng: Buffer;
+  parametricBlueprint: ParametricBlueprint | null;
   candidateFiles: Map<string, GeneratedCandidateBundle['files']>;
 }
 
@@ -171,10 +175,24 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
   router.post('/multiview/sessions', (req: Request, res: Response, next) => {
     multiUpload.array('images', 4)(req, res, async (err: unknown) => {
       if (err) {
-        if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-          res.status(413).json({
-            errorCode: 'FILE_TOO_LARGE',
-            message: 'One of the uploaded views exceeds the 10 MB limit.',
+        if (err instanceof multer.MulterError) {
+          if (err.code === 'LIMIT_FILE_SIZE') {
+            res.status(413).json({
+              errorCode: 'FILE_TOO_LARGE',
+              message: 'One of the uploaded views exceeds the 10 MB limit.',
+            });
+            return;
+          }
+          if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+            res.status(400).json({
+              errorCode: 'INVALID_FILE',
+              message: 'Upload between 1 and 4 images for multi-view completion.',
+            });
+            return;
+          }
+          res.status(400).json({
+            errorCode: 'INVALID_FILE',
+            message: err.message || 'Invalid file upload.',
           });
           return;
         }
@@ -194,6 +212,7 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
 
         // Validate every uploaded view
         const cutoutMap = new Map<ViewSlot, Buffer>();
+        const originalMap = new Map<ViewSlot, Buffer>();
         let slotsInput: ViewSlot[] = [];
         if (typeof req.body?.slots === 'string') {
           try {
@@ -225,18 +244,39 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
             });
             return;
           }
+          const imgMod = moderateImageUpload(f.originalname, f.mimetype, f.buffer);
+          if (!imgMod.allowed) {
+            res.status(400).json({
+              errorCode: 'MODERATION_BLOCKED',
+              message: `${f.originalname}: ${imgMod.reasons.join(' ')}`,
+            });
+            return;
+          }
           let assignedSlot = slotsInput[i] ?? defaultOrder[i] ?? 'front';
           if (cutoutMap.has(assignedSlot)) {
             const nextFree = ALL_VIEW_SLOTS.find((s) => !cutoutMap.has(s));
             if (nextFree) assignedSlot = nextFree;
           }
-          const cutout = await removeBackgroundLocal(f.buffer);
+          let cutout;
+          try {
+            cutout = await removeBackgroundLocal(f.buffer);
+          } catch {
+            res.status(400).json({
+              errorCode: 'INVALID_FILE',
+              message: `${f.originalname} could not be decoded as a valid image. Try a standard PNG, JPEG, or WebP.`,
+            });
+            return;
+          }
           cutoutMap.set(assignedSlot, cutout.bgRemovedPng);
+          originalMap.set(assignedSlot, cutout.originalPng);
         }
 
-        const objectType: ObjectTypePreset = OBJECT_TYPE_SCHEMA.parse(req.body?.objectType);
-        const qualityPreset: MeshQualityPreset = QUALITY_PRESET_SCHEMA.parse(req.body?.qualityPreset);
-        const requestedModel: ModelChoice = MODEL_CHOICE_SCHEMA.parse(req.body?.model);
+        const objParsed = OBJECT_TYPE_SCHEMA.safeParse(req.body?.objectType);
+        const objectType: ObjectTypePreset = objParsed.success ? objParsed.data : 'product';
+        const qualParsed = QUALITY_PRESET_SCHEMA.safeParse(req.body?.qualityPreset);
+        const qualityPreset: MeshQualityPreset = qualParsed.success ? qualParsed.data : 'standard';
+        const modParsed = MODEL_CHOICE_SCHEMA.safeParse(req.body?.model);
+        const requestedModel: ModelChoice = modParsed.success ? modParsed.data : 'parametric_ai';
         const backHint = typeof req.body?.backHint === 'string' ? req.body.backHint.trim().slice(0, 280) : '';
         const promptModeParsed = PROMPT_MODE_SCHEMA.safeParse(req.body?.promptMode);
         const promptMode: PromptMode = promptModeParsed.success ? promptModeParsed.data : 'faithful';
@@ -245,11 +285,22 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
         // Faithful mode strictly prioritizes the uploaded photos and ignores creative overrides
         const effectiveCreativePrompt = promptMode === 'creative' ? rawTextPrompt : '';
         const combinedHint = [backHint, effectiveCreativePrompt].filter(Boolean).join('. ');
+        if (combinedHint) {
+          const textMod = moderateText(combinedHint, 'prompt');
+          if (!textMod.allowed) {
+            res.status(400).json({
+              errorCode: 'MODERATION_BLOCKED',
+              message: textMod.reasons.join(' '),
+            });
+            return;
+          }
+        }
         const parsedSeed = Number.parseInt(String(req.body?.seed ?? '42'), 10);
         const seed = Number.isFinite(parsedSeed) ? parsedSeed : 42;
 
         // Primary reference cutout (prefer 'front', else first uploaded)
         const referencePng = cutoutMap.get('front') ?? [...cutoutMap.values()][0];
+        const originalPng = originalMap.get('front') ?? [...originalMap.values()][0] ?? referencePng;
 
         const cacheKey = computeContentCacheKey({
           imageBuffers: files.map((f) => f.buffer),
@@ -437,6 +488,8 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
           session,
           viewBuffers,
           referencePng,
+          originalPng,
+          parametricBlueprint: null,
           candidateFiles: new Map(),
         });
 
@@ -491,6 +544,10 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
 
   router.post('/multiview/sessions/:id/views/:slot/approve', (req: Request, res: Response) => {
     const id = String(req.params.id);
+    if (!SAFE_SESSION_ID.test(id)) {
+      res.status(400).json({ message: 'Invalid session ID.' });
+      return;
+    }
     const slotParsed = SLOT_SCHEMA.safeParse(String(req.params.slot));
     const stored = sessions.get(id);
     if (!stored || !slotParsed.success) {
@@ -506,6 +563,10 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
 
   router.post('/multiview/sessions/:id/views/:slot/regenerate', async (req: Request, res: Response) => {
     const id = String(req.params.id);
+    if (!SAFE_SESSION_ID.test(id)) {
+      res.status(400).json({ message: 'Invalid session ID.' });
+      return;
+    }
     const slotParsed = SLOT_SCHEMA.safeParse(String(req.params.slot));
     const stored = sessions.get(id);
     if (!stored || !slotParsed.success) {
@@ -517,43 +578,61 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
       typeof req.body?.promptHint === 'string'
         ? req.body.promptHint.trim().slice(0, 280)
         : null;
+    if (promptHint) {
+      const textMod = moderateText(promptHint, 'prompt');
+      if (!textMod.allowed) {
+        res.status(400).json({ errorCode: 'MODERATION_BLOCKED', message: textMod.reasons.join(' ') });
+        return;
+      }
+    }
     const existing = stored.session.views.find((v) => v.slot === slot);
     const nextSeed = (existing?.seed ?? stored.session.seed) + 173;
 
-    const gen = await generateViewWithQualityGate({
-      slot,
-      referencePng: stored.referencePng,
-      symmetry: stored.session.symmetry,
-      objectType: stored.session.objectType,
-      baseSeed: nextSeed,
-      promptHint: promptHint || stored.session.backHint,
-      forceRegenerate: true,
-    });
+    try {
+      const gen = await generateViewWithQualityGate({
+        slot,
+        referencePng: stored.referencePng,
+        symmetry: stored.session.symmetry,
+        objectType: stored.session.objectType,
+        baseSeed: nextSeed,
+        promptHint: promptHint || stored.session.backHint,
+        forceRegenerate: true,
+      });
 
-    stored.viewBuffers.set(slot, gen.png);
-    const version = Date.now();
-    stored.session.views = stored.session.views.map((v) =>
-      v.slot === slot
-        ? {
-            ...v,
-            source: gen.source,
-            modelUsed: gen.modelUsed,
-            imageUrl: makeViewUrl(id, slot, version),
-            approved: gen.quality.passed,
-            seed: gen.seed,
-            attempts: gen.attempts,
-            promptHint: promptHint ?? v.promptHint,
-            quality: gen.quality,
-            fallbackToSingleImage: gen.fallbackToSingleImage,
-          }
-        : v,
-    );
-    stored.session.updatedAt = new Date().toISOString();
-    res.json({ session: stored.session });
+      stored.viewBuffers.set(slot, gen.png);
+      const version = Date.now();
+      stored.session.views = stored.session.views.map((v) =>
+        v.slot === slot
+          ? {
+              ...v,
+              source: gen.source,
+              modelUsed: gen.modelUsed,
+              imageUrl: makeViewUrl(id, slot, version),
+              approved: gen.quality.passed,
+              seed: gen.seed,
+              attempts: gen.attempts,
+              promptHint: promptHint ?? v.promptHint,
+              quality: gen.quality,
+              fallbackToSingleImage: gen.fallbackToSingleImage,
+            }
+          : v,
+      );
+      stored.session.updatedAt = new Date().toISOString();
+      res.json({ session: stored.session });
+    } catch (err) {
+      res.status(500).json({
+        errorCode: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : 'Failed to regenerate view.',
+      });
+    }
   });
 
   router.post('/multiview/sessions/:id/build-candidates', async (req: Request, res: Response) => {
     const id = String(req.params.id);
+    if (!SAFE_SESSION_ID.test(id)) {
+      res.status(400).json({ message: 'Invalid session ID.' });
+      return;
+    }
     const stored = sessions.get(id);
     if (!stored) {
       res.status(404).json({ message: 'Multi-view session not found.' });
@@ -578,7 +657,8 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
         imageBuffers: [stored.referencePng],
         seed: stored.session.seed,
         settings: {
-          stage: 'candidates_v2',
+          stage: 'candidates_v3',
+          requestedModel: stored.session.requestedModel,
           qualityPreset,
           objectType: stored.session.objectType,
           approvedSlots: approvedViews.map((v) => v.slot).sort(),
@@ -586,14 +666,26 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
         },
       });
 
-      const bundles = await generateAndRankFourCandidates({
+      const genResult = await generateAndRankFourCandidates({
         sessionId: id,
         referencePng: stored.referencePng,
+        originalPng: stored.originalPng,
         qualityPreset,
         objectType: stored.session.objectType,
+        requestedModel: stored.session.requestedModel,
+        userHint: stored.session.backHint,
+        prebuiltBlueprint: stored.parametricBlueprint,
         baseSeed: stored.session.seed,
         multiviewBoost,
       });
+
+      if (genResult.parametricBlueprint) {
+        stored.parametricBlueprint = genResult.parametricBlueprint;
+      }
+      if (genResult.fallbackNotice) {
+        stored.session.fallbackNotice = genResult.fallbackNotice;
+      }
+      const bundles = genResult.bundles;
 
       const cachedHit = cache.get<boolean>(candCacheKey) !== null;
       if (!cachedHit) {
@@ -623,9 +715,13 @@ export function createMultiviewRouter(config: ServerConfig, cache: ContentCacheS
   router.post('/multiview/sessions/:id/select-candidate', (req: Request, res: Response) => {
     const id = String(req.params.id);
     const candId = String(req.body?.candidateId ?? '');
-    const stored = sessions.get(id);
-    if (!stored || !SAFE_CAND_ID.test(candId)) {
+    if (!SAFE_SESSION_ID.test(id) || !SAFE_CAND_ID.test(candId)) {
       res.status(400).json({ message: 'Invalid session or candidate ID.' });
+      return;
+    }
+    const stored = sessions.get(id);
+    if (!stored) {
+      res.status(404).json({ message: 'Multi-view session not found.' });
       return;
     }
     const found = stored.session.candidates.some((c) => c.id === candId);

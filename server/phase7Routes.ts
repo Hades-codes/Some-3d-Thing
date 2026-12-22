@@ -593,7 +593,10 @@ export function createPhase7Router(
       status: j.status,
       stage: j.stage,
       progress: j.progress,
-      priority: j.requestedModel === 'local_relief' ? 'high' : 'normal',
+      priority:
+        j.requestedModel === 'parametric_ai' || j.requestedModel === 'local_relief'
+          ? 'high'
+          : 'normal',
       retries: j.fallbackUsed ? 1 : 0,
       etaSeconds:
         j.status === 'done' || j.status === 'failed'
